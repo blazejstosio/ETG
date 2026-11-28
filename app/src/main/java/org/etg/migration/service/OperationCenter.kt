@@ -67,9 +67,13 @@ data class OperationRun(
     fun durationMs(now: Long = System.currentTimeMillis()): Long =
         ((if (finishedAt > 0L) finishedAt else now) - startedAt).coerceAtLeast(0L)
 
+    fun bytesMoved(): Long = maxOf(totalBytes, progress.processedBytes, samples.lastOrNull()?.bytes ?: 0L)
+
     fun averageSpeed(): Long {
-        val secs = durationMs() / 1000.0
-        val bytes = if (totalBytes > 0L) totalBytes else progress.processedBytes
+        val bytes = bytesMoved()
+        if (bytes <= 0L) return 0L
+        val reachedAt = samples.firstOrNull { it.bytes >= bytes }?.elapsedMs?.takeIf { it > 0L } ?: durationMs()
+        val secs = reachedAt / 1000.0
         return if (secs >= 1.0) (bytes / secs).toLong() else 0L
     }
 
@@ -154,7 +158,7 @@ object OperationCenter {
             val elapsed = now - r.startedAt
             val last = r.samples.lastOrNull()
             val samples = if (last == null || elapsed - last.elapsedMs >= SAMPLE_EVERY_MS) {
-                compact(r.samples + SpeedSample(elapsed, p.processedBytes))
+                compact(r.samples + SpeedSample(elapsed, maxOf(p.processedBytes, last?.bytes ?: 0L)))
             } else r.samples
             val cat = p.currentCategory
             if (r.kind == OperationKind.RESTORE && cat in COLLECTED_ON_RESTORE && cat != null && p.currentItemLabel.isNotBlank()) {
@@ -242,10 +246,10 @@ object OperationCenter {
                 finishedAt = now,
                 outcome = if (partial) OperationOutcome.PARTIAL else OperationOutcome.SUCCESS,
                 categories = cats,
-                totalBytes = r.progress.processedBytes,
+                totalBytes = r.bytesMoved(),
                 totalItems = cats.sumOf { it.count },
                 issues = issues,
-                samples = compact(r.samples + SpeedSample(now - r.startedAt, r.progress.processedBytes)),
+                samples = compact(r.samples + SpeedSample(now - r.startedAt, r.bytesMoved())),
                 log = (r.log + lines).takeLast(MAX_LOG_LINES),
                 acknowledged = false,
                 restoreStats = result.categoryStats.groupBy { it.category }.mapValues { (cat, list) ->

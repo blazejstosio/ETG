@@ -273,17 +273,52 @@ object EtgArchiveReader {
 
         val totalEntriesToProcess = maxOf(1, preview.archiveEntriesCount)
         var processedEntries = 0
+        val totalBytesToRead = preview.totalUncompressedBytes.takeIf { it > 0L }
+            ?: manifest?.entries?.sumOf { it.sizeBytes } ?: 0L
+        val readStartMs = System.currentTimeMillis()
+        var bytesRead = 0L
+        var lastEmitMs = 0L
+        var currentLabel = ""
+
+        fun emitProgress() {
+            lastEmitMs = System.currentTimeMillis()
+            val elapsedSec = maxOf(1L, (lastEmitMs - readStartMs) / 1000L)
+            val speed = bytesRead / elapsedSec
+            val eta = if (speed > 0L && totalBytesToRead > bytesRead) (totalBytesToRead - bytesRead) / speed else -1L
+            onProgress(
+                OperationProgress(
+                    phase = OperationPhase.IMPORTING,
+                    currentItemLabel = currentLabel,
+                    processedItems = processedEntries,
+                    totalItems = totalEntriesToProcess,
+                    processedBytes = bytesRead,
+                    totalBytes = maxOf(totalBytesToRead, bytesRead),
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta
+                )
+            )
+        }
+
+        fun counted(stream: InputStream): InputStream = object : java.io.FilterInputStream(stream) {
+            private fun add(n: Long) {
+                if (n <= 0L) return
+                bytesRead += n
+                if (System.currentTimeMillis() - lastEmitMs >= 500L) emitProgress()
+            }
+
+            override fun read(): Int = super.read().also { if (it >= 0) add(1L) }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it.toLong()) }
+
+            override fun skip(n: Long): Long = super.skip(n).also { add(it) }
+
+            override fun close() = Unit
+        }
 
         try {
             fun handleEntryBody(cleanPath: String, rawStream: InputStream) {
-                onProgress(
-                    OperationProgress(
-                        phase = OperationPhase.IMPORTING,
-                        currentItemLabel = cleanPath.substringAfterLast('/'),
-                        processedItems = processedEntries,
-                        totalItems = totalEntriesToProcess
-                    )
-                )
+                currentLabel = cleanPath.substringAfterLast('/')
+                emitProgress()
 
                 val category = detectCategoryForPath(cleanPath, mediaByArchivePath)
                 if (category != null && category !in selectedCategories) {
@@ -384,7 +419,7 @@ object EtgArchiveReader {
                 val cleanPath = aliases[rawPath] ?: rawPath
                 if (!wanted(cleanPath)) return
                 try {
-                    handleEntryBody(cleanPath, rawStream)
+                    handleEntryBody(cleanPath, counted(rawStream))
                 } catch (t: Throwable) {
                     if (IssueLog.isFatal(t) || t is ZipException) throw t
                     val (reason, detail) = IssueLog.reasonOf(t)
