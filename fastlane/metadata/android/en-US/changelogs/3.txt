@@ -1,0 +1,7 @@
+- Fix: Shizuku did not work in release builds (settings and Wi-Fi failed)
+- Check before restore: Shizuku or root, system settings, SMS app, installs
+- With Shizuku, Wi-Fi networks and apps are restored automatically
+- Honest report: unsaved items are shown as pending, with "Finish restore"
+- Backups include ringtone, notification and alarm sound files
+- Photos and files are checked with SHA-256 on restore
+- Restoring again skips installed apps

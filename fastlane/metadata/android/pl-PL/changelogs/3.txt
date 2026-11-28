@@ -1,0 +1,7 @@
+- Poprawka: Shizuku nie działało w wersji release (ustawienia i Wi-Fi)
+- Sprawdzanie przed przywracaniem: Shizuku lub root, ustawienia, SMS, instalacje
+- Z Shizuku sieci Wi-Fi i aplikacje przywracają się same
+- Uczciwy raport: niezapisane rzeczy czekają, przycisk „Dokończ przywracanie”
+- Kopia zawiera pliki dzwonka, powiadomień i budzika
+- Zdjęcia i pliki sprawdzane SHA-256 przy przywracaniu
+- Ponowne przywracanie pomija zainstalowane aplikacje
