@@ -1,0 +1,6 @@
+- Sprawdzanie przed eksportem: uprawnienia, dostęp do plików, Shizuku lub root i wybory (zablokowane numery, filmy, APK, szyfrowanie)
+- Postęp na żywo w powiadomieniu; dotknij, aby zobaczyć status
+- Raport po eksporcie: co przeniesiono (dotknij kategorii), wykres prędkości, błędy z podpowiedziami, logi
+- Wyjęcie pendrive'a nie zamyka już aplikacji; wykrywanie awarii
+- Przywracanie z USB samo znajduje kopie .etg i .etg.zip
+- Pokazywanie i ukrywanie haseł Wi-Fi

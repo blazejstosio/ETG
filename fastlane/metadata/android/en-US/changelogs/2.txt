@@ -1,0 +1,6 @@
+- Check before export: permissions, file access, Shizuku or root, plus choices (blocked numbers, videos, APKs, encryption)
+- Live progress in the notification; tap it to see the status
+- Report after export: what was moved (tap a category for the list), speed chart, failed items with fixes, logs
+- Unplugging the USB drive no longer closes the app; crash detection
+- Restore from USB finds .etg and .etg.zip backups in the folder
+- Show or hide Wi-Fi passwords
