@@ -103,7 +103,7 @@ interface ArchiveSink : Closeable {
 }
 
 class ZipArchiveSink(
-    rawOutput: OutputStream,
+    private val rawOutput: OutputStream,
     encryptionPassword: String?,
     private val isCancelled: () -> Boolean = { false },
     private val onBytesProgress: (Long) -> Unit = {}
@@ -187,8 +187,15 @@ class ZipArchiveSink(
     }
 
     override fun close() {
-        zipOut.finish()
-        zipOut.close()
+        var failure: Throwable? = null
+        try {
+            zipOut.finish()
+            zipOut.close()
+        } catch (t: Throwable) {
+            failure = t
+        }
+        runCatching { rawOutput.close() }
+        if (failure != null) throw failure
     }
 }
 
@@ -220,8 +227,10 @@ class UsbFolderArchiveSink(
         val normalizedPath = path.trimStart('/')
         if (hasEntry(normalizedPath)) return
         val parentPath = normalizedPath.substringBeforeLast('/', "")
-        val fileName = normalizedPath.substringAfterLast('/')
+        val fileName = normalizedPath.substringAfterLast('/') +
+            if (!encryptionPassword.isNullOrBlank()) ENCRYPTED_SUFFIX else ""
         var created: DocumentFile? = null
+        var rawOut: OutputStream? = null
         val hashing: HashingOutputStream
         try {
             val parentDir = ensureDirectory(parentPath)
@@ -229,13 +238,14 @@ class UsbFolderArchiveSink(
             created = parentDir.createFile("application/octet-stream", fileName)
                 ?: throw IOException("Failed to create USB file: $normalizedPath")
 
-            val rawOut = context.contentResolver.openOutputStream(created.uri)
+            val opened = context.contentResolver.openOutputStream(created.uri)
                 ?: throw IOException("Failed to open USB output stream: $normalizedPath")
+            rawOut = opened
 
             val plainWrapperOut = if (!encryptionPassword.isNullOrBlank()) {
-                EtgChunkedCipherOutputStream(BufferedOutputStream(rawOut, 32 * 1024), encryptionPassword)
+                EtgChunkedCipherOutputStream(BufferedOutputStream(opened, 32 * 1024), encryptionPassword)
             } else {
-                BufferedOutputStream(rawOut, 32 * 1024)
+                BufferedOutputStream(opened, 32 * 1024)
             }
 
             hashing = HashingOutputStream(DestinationGuard(plainWrapperOut))
@@ -244,6 +254,7 @@ class UsbFolderArchiveSink(
             }
             consecutiveFailures = 0
         } catch (t: Throwable) {
+            runCatching { rawOut?.close() }
             if (IssueLog.isFatal(t)) throw t
             runCatching { created?.delete() }
 
@@ -290,8 +301,9 @@ class UsbFolderArchiveSink(
 
     override fun close() = Unit
 
-    private companion object {
-        const val MAX_CONSECUTIVE_FAILURES = 12
+    companion object {
+        const val ENCRYPTED_SUFFIX = ".etg"
+        private const val MAX_CONSECUTIVE_FAILURES = 12
     }
 
     private class DestinationWriteException(cause: IOException) : IOException(cause.message, cause)
@@ -368,8 +380,10 @@ object ExportOrchestrator {
                         emitProgress(category, lbl, p, t)
                     }
                     summaryCounts[category.name] = count
-                    val blocked = MessagesAndCallsExporter.exportBlockedNumbers(context, sink)
-                    if (blocked > 0) summaryCounts["BLOCKED_NUMBERS"] = blocked
+                    if (config.includeBlockedNumbers) {
+                        val blocked = MessagesAndCallsExporter.exportBlockedNumbers(context, sink)
+                        if (blocked > 0) summaryCounts["BLOCKED_NUMBERS"] = blocked
+                    }
                 }
                 ExportCategory.CALL_LOG -> {
                     val count = MessagesAndCallsExporter.exportCallLog(context, sink) { p, t, lbl ->

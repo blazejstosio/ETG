@@ -51,6 +51,21 @@ object ShizukuBridge {
         context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
             ?: Intent(Intent.ACTION_VIEW, "https://shizuku.rikka.app/download/".toUri())
 
+    fun observeBinder(onChange: () -> Unit): () -> Unit {
+        val received = Shizuku.OnBinderReceivedListener { onChange() }
+        val dead = Shizuku.OnBinderDeadListener { onChange() }
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(received)
+            Shizuku.addBinderDeadListener(dead)
+        }
+        return {
+            runCatching {
+                Shizuku.removeBinderReceivedListener(received)
+                Shizuku.removeBinderDeadListener(dead)
+            }
+        }
+    }
+
     fun requestPermission(onResult: (Boolean) -> Unit) {
         val listener = object : Shizuku.OnRequestPermissionResultListener {
             override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {

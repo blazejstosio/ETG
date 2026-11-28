@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import android.provider.Settings
 import org.etg.migration.R
-import org.etg.migration.data.shizuku.ShizukuBridge
+import org.etg.migration.data.shizuku.PrivilegedAccess
 import org.etg.migration.model.IssueReason
 import java.util.Locale
 
@@ -106,9 +106,9 @@ object SettingsCatalog {
             }.getOrNull()
             if (v != null && isValid(def, v)) out[def.id] = v else if (def.ns != Ns.SPECIAL) missing += def
         }
-        if (missing.isNotEmpty() && ShizukuBridge.status(context) == ShizukuBridge.Status.READY) {
+        if (missing.isNotEmpty() && PrivilegedAccess.isAvailable(context)) {
             runCatching {
-                ShizukuBridge.readSettings(missing.map { it.ns.shell to it.key })
+                PrivilegedAccess.readSettings(context, missing.map { it.ns.shell to it.key })
             }.getOrNull()?.forEach { (nsKey, value) ->
                 val def = missing.firstOrNull { it.ns.shell == nsKey.first && it.key == nsKey.second }
                 if (def != null && isValid(def, value)) out[def.id] = value
@@ -132,14 +132,14 @@ object SettingsCatalog {
         if (!isValid(def, value)) return IssueReason.CORRUPTED to value.take(40)
         return when {
             def.ns == Ns.SPECIAL && def.key == NIGHT_MODE_KEY -> {
-                ShizukuBridge.exec("cmd", "uimode", "night", value); null
+                PrivilegedAccess.exec(context, "cmd", "uimode", "night", value); null
             }
             def.kind == Kind.IME -> {
                 val pkg = value.substringBefore('/')
                 val installed = runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
                 if (!installed) return IssueReason.APP_NOT_INSTALLED to imeName(value)
-                ShizukuBridge.exec("ime", "enable", value)
-                ShizukuBridge.exec("ime", "set", value)
+                PrivilegedAccess.exec(context, "ime", "enable", value)
+                PrivilegedAccess.exec(context, "ime", "set", value)
                 null
             }
             def.kind == Kind.NAV_MODE -> {
@@ -148,13 +148,14 @@ object SettingsCatalog {
                     "1" -> "twobutton"
                     else -> "gestural"
                 }
-                ShizukuBridge.exec(
+                PrivilegedAccess.exec(
+                    context,
                     "cmd", "overlay", "enable-exclusive", "--category",
                     "com.android.internal.systemui.navbar.$overlay"
                 )
                 null
             }
-            else -> if (ShizukuBridge.putSetting(def.ns.shell, def.key, value)) null else IssueReason.REFUSED_BY_SYSTEM to ""
+            else -> if (PrivilegedAccess.putSetting(context, def.ns.shell, def.key, value)) null else IssueReason.REFUSED_BY_SYSTEM to ""
         }
     }
 

@@ -1,5 +1,13 @@
 package org.etg.migration.ui.screens
 
+import org.etg.migration.ui.ImportCandidates
+import org.etg.migration.ui.NO_BACKUP_FOUND
+import org.etg.migration.data.archive.BackupCandidate
+import org.etg.migration.ui.theme.EtgDialog
+import org.etg.migration.ui.theme.EtgInsetPanel
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import org.etg.migration.data.integration.SinusChatBridge
 import android.app.role.RoleManager
 import android.content.Intent
@@ -93,6 +101,14 @@ fun ImportScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshSystemCapabilities()
+    }
+
+    state.importCandidates?.let { found ->
+        BackupChooserDialog(
+            found = found,
+            onPick = { viewModel.chooseImportCandidate(it) },
+            onDismiss = { viewModel.dismissImportCandidates() }
+        )
     }
 
     val smsRoleLauncher = rememberLauncherForActivityResult(
@@ -243,7 +259,9 @@ fun ImportScreen(
                     EtgBanner(
                         tone = EtgTone.DANGER,
                         iconRes = R.drawable.ic_shield,
-                        text = preview.errorMessage
+                        text = if (preview.errorMessage == NO_BACKUP_FOUND) {
+                            stringResource(R.string.import_no_backup_found)
+                        } else preview.errorMessage
                     )
                 }
             } else if (preview.isUnlocked) {
@@ -485,6 +503,9 @@ fun ImportScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(net.ssid, style = MaterialTheme.typography.titleSmall, color = g.textPrimary)
                                     Text(net.securityType.name, style = MonoTechnicalStyle, color = g.textTertiary)
+                                    if (net.password.isNotEmpty()) {
+                                        org.etg.migration.ui.components.PasswordReveal(secret = net.password)
+                                    }
                                 }
                                 EtgIconButton(
                                     iconRes = R.drawable.ic_qr,
@@ -696,3 +717,74 @@ private fun ImportSourceTile(
         }
     }
 }
+
+@Composable
+private fun BackupChooserDialog(
+    found: ImportCandidates,
+    onPick: (BackupCandidate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val g = LocalGrapheneColors.current
+    val dateFmt = remember { java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()) }
+    EtgDialog(onDismissRequest = onDismiss) {
+        Text(
+            stringResource(R.string.import_pick_title, found.items.size),
+            style = MaterialTheme.typography.titleLarge,
+            color = g.textPrimary
+        )
+        Text(
+            stringResource(R.string.import_pick_desc, found.folderName),
+            style = MaterialTheme.typography.bodySmall,
+            color = g.textSecondary
+        )
+        Column(
+            modifier = Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            found.items.forEach { c ->
+                val kind = stringResource(
+                    when {
+                        c.isFolder -> R.string.import_cand_folder
+                        c.encrypted -> R.string.import_cand_encrypted
+                        else -> R.string.import_cand_plain
+                    }
+                )
+                val details = listOfNotNull(
+                    kind,
+                    if (c.isFolder && c.encrypted) stringResource(R.string.import_cand_encrypted) else null,
+                    if (c.sizeBytes > 0L) FormatUtils.formatBytes(c.sizeBytes) else null,
+                    if (c.lastModified > 0L) dateFmt.format(java.util.Date(c.lastModified)) else null
+                ).joinToString(" · ")
+                EtgInsetPanel(spacing = 4.dp, modifier = Modifier.clickable { onPick(c) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconBadge(
+                            iconRes = when {
+                                c.encrypted -> R.drawable.ic_lock
+                                c.isFolder -> R.drawable.ic_folder
+                                else -> R.drawable.ic_save
+                            },
+                            tint = if (c.encrypted) g.verifiedEmerald else g.accentCyan,
+                            containerSize = 36.dp,
+                            iconSize = 18.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.titleSmall, color = g.textPrimary, maxLines = 2)
+                            Text(details, style = MaterialTheme.typography.bodySmall, color = g.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+        EtgButton(
+            text = stringResource(R.string.action_cancel),
+            onClick = onDismiss,
+            tone = EtgTone.NEUTRAL,
+            style = EtgButtonStyle.OUTLINE,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+

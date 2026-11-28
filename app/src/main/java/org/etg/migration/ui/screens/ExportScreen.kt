@@ -43,7 +43,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +66,8 @@ import org.etg.migration.data.storage.StorageInspector
 import org.etg.migration.model.CategoryScanInfo
 import org.etg.migration.model.CategoryStatus
 import org.etg.migration.data.shizuku.ShizukuBridge
+import org.etg.migration.ui.components.PreflightSheet
+import org.etg.migration.ui.components.maskSecret
 import org.etg.migration.data.exporter.SelectableItem
 import org.etg.migration.data.exporter.SelectionCatalog
 import org.etg.migration.model.ExportCategory
@@ -150,6 +154,12 @@ fun ExportScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshAllScans()
+    }
+
+    LaunchedEffect(Unit) {
+        if (viewModel.consumeFirstLaunchPermissionAsk()) {
+            permLauncher.launch(PermissionHelper.allCoreRuntimePermissions())
+        }
     }
 
     val createSafFileLauncher = rememberLauncherForActivityResult(
@@ -531,16 +541,25 @@ fun ExportScreen(
                 ),
                 iconRes = if (state.exportConfig.encryptArchive) R.drawable.ic_lock else R.drawable.ic_upload,
                 enabled = selectedCount > 0,
-                onClick = {
-                    viewModel.refreshSystemCapabilities()
-                    showDestinationSheet = true
-                },
+                onClick = { viewModel.openPreflight() },
                 size = EtgButtonSize.LARGE,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = EtgDimens.screenGutter, vertical = 12.dp)
             )
         }
+    }
+
+    if (state.showPreflight) {
+        PreflightSheet(
+            state = state,
+            viewModel = viewModel,
+            onContinue = {
+                viewModel.closePreflight()
+                showDestinationSheet = true
+            },
+            onDismiss = { viewModel.closePreflight() }
+        )
     }
 
     if (showDestinationSheet) {
@@ -1171,24 +1190,38 @@ private fun CategoryCardRow(
                                 )
                             }
                             state.exportConfig.manualWifiEntries.forEach { wifi ->
-                                ListItemChip(
-                                    iconRes = R.drawable.ic_wifi,
-                                    title = wifi.ssid,
-                                    subtitle = "${wifi.securityType} · ${wifi.source}"
-                                ) {
-                                    EtgIconButton(
-                                        iconRes = R.drawable.ic_qr,
-                                        onClick = { onPreviewWifiQr(wifi) },
-                                        tint = g.accentCyan,
-                                        size = 30.dp
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    EtgIconButton(
-                                        iconRes = R.drawable.ic_delete,
-                                        onClick = { onRemoveWifi(wifi) },
-                                        tint = g.errorRed,
-                                        size = 30.dp
-                                    )
+                                key(wifi.ssid, wifi.securityType) {
+                                    var showPassword by remember { mutableStateOf(false) }
+                                    val masked = if (wifi.password.isEmpty()) "" else " · " + if (showPassword) wifi.password else maskSecret(wifi.password)
+                                    ListItemChip(
+                                        iconRes = R.drawable.ic_wifi,
+                                        title = wifi.ssid,
+                                        subtitle = "${wifi.securityType} · ${wifi.source}$masked"
+                                    ) {
+                                        if (wifi.password.isNotEmpty()) {
+                                            EtgIconButton(
+                                                iconRes = if (showPassword) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
+                                                onClick = { showPassword = !showPassword },
+                                                contentDescription = stringResource(if (showPassword) R.string.pw_hide else R.string.pw_show),
+                                                tint = g.textSecondary,
+                                                size = 30.dp
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        EtgIconButton(
+                                            iconRes = R.drawable.ic_qr,
+                                            onClick = { onPreviewWifiQr(wifi) },
+                                            tint = g.accentCyan,
+                                            size = 30.dp
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        EtgIconButton(
+                                            iconRes = R.drawable.ic_delete,
+                                            onClick = { onRemoveWifi(wifi) },
+                                            tint = g.errorRed,
+                                            size = 30.dp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1305,7 +1338,7 @@ private fun ListItemChip(
                 overflow = TextOverflow.Ellipsis
             )
             if (subtitle != null) {
-                Text(subtitle, style = MonoTechnicalStyle, color = g.textTertiary, maxLines = 1)
+                Text(subtitle, style = MonoTechnicalStyle, color = g.textTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) { trailing() }

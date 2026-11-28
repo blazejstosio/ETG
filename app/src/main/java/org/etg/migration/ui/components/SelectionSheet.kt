@@ -395,13 +395,6 @@ private fun displayRow(res: android.content.res.Resources, item: SelectableItem)
     return DisplayRow(item, res.getString(item.titleRes), item.title, value)
 }
 
-private object KeepFlingInList : NestedScrollConnection {
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-        if (source == NestedScrollSource.UserInput) Offset.Zero else available
-
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
-}
-
 private object AvatarCache : LruCache<String, Bitmap>(8 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
 }

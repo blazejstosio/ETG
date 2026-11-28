@@ -28,6 +28,8 @@ import kotlinx.coroutines.withContext
 import org.etg.migration.codec.WifiQrAndXmlParser
 import org.etg.migration.data.PermissionHelper
 import org.etg.migration.data.archive.ArchiveSource
+import org.etg.migration.data.archive.BackupCandidate
+import org.etg.migration.data.archive.BackupLocator
 import org.etg.migration.data.archive.EtgArchiveReader
 import org.etg.migration.data.archive.ExportOrchestrator
 import org.etg.migration.data.archive.UsbFolderArchiveSink
@@ -43,6 +45,21 @@ import org.etg.migration.data.storage.StorageInspector
 import org.etg.migration.data.exporter.SelectableItem
 import org.etg.migration.data.exporter.SelectionCatalog
 import org.etg.migration.data.shizuku.ShizukuBridge
+import org.etg.migration.data.shizuku.RootBridge
+import org.etg.migration.data.shizuku.PrivilegedAccess
+import org.etg.migration.data.archive.SinkBrokenException
+import org.etg.migration.service.CrashReporter
+import org.etg.migration.service.EtgNotifications
+import org.etg.migration.service.FailureCause
+import org.etg.migration.service.OperationCenter
+import org.etg.migration.service.OperationKind
+import org.etg.migration.service.OperationOutcome
+import org.etg.migration.service.MovedDetail
+import org.etg.migration.service.MovedItemsResolver
+import org.etg.migration.model.ArchiveManifest
+import android.os.SystemClock
+import kotlinx.coroutines.delay
+import java.io.IOException
 import org.etg.migration.model.PickedFile
 import org.etg.migration.data.transfer.ClientAuth
 import org.etg.migration.data.transfer.DetectedNetInterface
@@ -180,8 +197,22 @@ data class EtgUiState(
     val hasAllFilesAccess: Boolean = false,
     val isDefaultSmsApp: Boolean = false,
     val canWriteSettings: Boolean = false,
-    val canInstallApks: Boolean = false
+    val canInstallApks: Boolean = false,
+    val rootStatus: RootBridge.Status = RootBridge.Status.NOT_ROOTED,
+    val rootManagerLabel: String? = null,
+    val privilegedBusy: Boolean = false,
+    val showPreflight: Boolean = false,
+    val movedDetail: MovedDetail? = null,
+    val importCandidates: ImportCandidates? = null
 )
+
+data class ImportCandidates(
+    val treeUri: Uri,
+    val folderName: String,
+    val items: List<BackupCandidate>
+)
+
+const val NO_BACKUP_FOUND = "NO_BACKUP_FOUND"
 
 class EtgViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext: Context = application.applicationContext
@@ -205,8 +236,23 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var pendingPeerDecision: CompletableDeferred<Boolean>? = null
     private var receiveJob: Job? = null
+    @Volatile
+    private var lastNotifyAt = 0L
+    private var autoPrivilegedAsked = false
+    private val removeShizukuObserver: () -> Unit
 
     init {
+        removeShizukuObserver = ShizukuBridge.observeBinder {
+            viewModelScope.launch {
+                refreshShizukuStatus()
+                maybeAutoRequestPrivileged()
+            }
+        }
+        viewModelScope.launch {
+            refreshRootStatus()
+            delay(1_500)
+            maybeAutoRequestPrivileged()
+        }
         viewModelScope.launch {
             nsdDiscovery.peers.collect { peers ->
                 _uiState.update { it.copy(discoveredPeers = peers) }
@@ -312,7 +358,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                 isDefaultSmsApp = PermissionHelper.isDefaultSmsApp(appContext),
                 canWriteSettings = PermissionHelper.canWriteSystemSettings(appContext),
                 canInstallApks = PermissionHelper.canInstallPackages(appContext),
-                usbVolumes = StorageInspector.listRemovableUsbVolumes(appContext)
+                usbVolumes = runCatching { StorageInspector.listRemovableUsbVolumes(appContext) }.getOrDefault(emptyList())
             )
         }
     }
@@ -646,6 +692,167 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(shizukuStatus = ShizukuBridge.status(appContext)) }
     }
 
+    fun refreshRootStatus() {
+        viewModelScope.launch {
+            val (status, label) = withContext(Dispatchers.IO) {
+                RootBridge.status(appContext) to RootBridge.rootManagerLabel(appContext)
+            }
+            _uiState.update { it.copy(rootStatus = status, rootManagerLabel = label) }
+        }
+    }
+
+    private fun maybeAutoRequestPrivileged() {
+        if (autoPrivilegedAsked) return
+        when (ShizukuBridge.status(appContext)) {
+            ShizukuBridge.Status.READY -> {
+                autoPrivilegedAsked = true
+                return
+            }
+            ShizukuBridge.Status.NO_PERMISSION -> {
+                autoPrivilegedAsked = true
+                if (!prefs.getBoolean("shizuku_auto_denied", false)) requestShizukuAccess(auto = true)
+                return
+            }
+            else -> Unit
+        }
+        viewModelScope.launch {
+            val rooted = withContext(Dispatchers.IO) { RootBridge.isRooted(appContext) }
+            if (!rooted || autoPrivilegedAsked) return@launch
+            autoPrivilegedAsked = true
+            if (RootBridge.status(appContext) != RootBridge.Status.GRANTED && !prefs.getBoolean("root_auto_denied", false)) {
+                requestRootAccess(auto = true)
+            }
+        }
+    }
+
+    fun requestShizukuAccess(auto: Boolean = false) {
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        when (ShizukuBridge.status(appContext)) {
+            ShizukuBridge.Status.NO_PERMISSION -> ShizukuBridge.requestPermission { granted ->
+                viewModelScope.launch {
+                    prefs.edit().putBoolean("shizuku_auto_denied", !granted).apply()
+                    refreshShizukuStatus()
+                    if (granted) {
+                        refreshAllScans()
+                        autoReadWifiIfEmpty()
+                    } else if (!auto) {
+                        _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_denied)) }
+                    }
+                }
+            }
+            else -> refreshShizukuStatus()
+        }
+    }
+
+    fun requestRootAccess(auto: Boolean = false) {
+        if (_uiState.value.privilegedBusy) return
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        viewModelScope.launch {
+            _uiState.update { it.copy(privilegedBusy = true) }
+            val ok = withContext(Dispatchers.IO) { RootBridge.requestAccess() }
+            prefs.edit().putBoolean("root_auto_denied", !ok).apply()
+            _uiState.update { it.copy(privilegedBusy = false) }
+            refreshRootStatus()
+            if (ok) {
+                refreshAllScans()
+                autoReadWifiIfEmpty()
+            } else if (!auto) {
+                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.root_denied)) }
+            }
+        }
+    }
+
+    fun requestPrivilegedIfAllowed() {
+        when {
+            ShizukuBridge.status(appContext) == ShizukuBridge.Status.NO_PERMISSION &&
+                !prefs.getBoolean("shizuku_auto_denied", false) -> requestShizukuAccess(auto = true)
+            RootBridge.status(appContext) == RootBridge.Status.NOT_GRANTED &&
+                ShizukuBridge.status(appContext) != ShizukuBridge.Status.READY &&
+                !prefs.getBoolean("root_auto_denied", false) -> requestRootAccess(auto = true)
+        }
+    }
+
+    fun consumeFirstLaunchPermissionAsk(): Boolean {
+        if (prefs.getBoolean("first_permission_ask_done", false)) return false
+        prefs.edit().putBoolean("first_permission_ask_done", true).apply()
+        return true
+    }
+
+    fun readWifiPrivileged() {
+        when (PrivilegedAccess.via(appContext)) {
+            PrivilegedAccess.Via.SHIZUKU -> readWifiViaShizuku()
+            PrivilegedAccess.Via.ROOT -> tryRootWifiRead()
+            PrivilegedAccess.Via.NONE -> {
+                val res = createLocalizedContext(appContext, _uiState.value.langPref)
+                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.pf_priv_none)) }
+            }
+        }
+    }
+
+    private fun autoReadWifiIfEmpty() {
+        val cfg = _uiState.value.exportConfig
+        if (ExportCategory.WIFI_NETWORKS in cfg.selectedCategories && cfg.manualWifiEntries.isEmpty()) {
+            readWifiPrivileged()
+        }
+    }
+
+    fun openPreflight() {
+        refreshSystemCapabilities()
+        refreshShizukuStatus()
+        refreshRootStatus()
+        _uiState.update { it.copy(showPreflight = true) }
+    }
+
+    fun closePreflight() {
+        _uiState.update { it.copy(showPreflight = false) }
+    }
+
+    fun setIncludeBlockedNumbers(enabled: Boolean) {
+        _uiState.update { it.copy(exportConfig = it.exportConfig.copy(includeBlockedNumbers = enabled)) }
+    }
+
+    fun deselectCategories(categories: Collection<ExportCategory>) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(selectedCategories = state.exportConfig.selectedCategories - categories.toSet()))
+        }
+    }
+
+    fun showOperationStatus() = OperationCenter.showStatus()
+
+    fun openMovedDetail(category: ExportCategory) {
+        val run = OperationCenter.run.value ?: return
+        if (run.isRunning) return
+        _uiState.update { it.copy(movedDetail = MovedDetail(category)) }
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        viewModelScope.launch {
+            val detail = withContext(Dispatchers.IO) { MovedItemsResolver.resolve(res, run, category) }
+            _uiState.update { st -> if (st.movedDetail?.category == category) st.copy(movedDetail = detail) else st }
+        }
+    }
+
+    fun closeMovedDetail() {
+        _uiState.update { it.copy(movedDetail = null) }
+    }
+
+    fun hideOperationStatus() = OperationCenter.hideStatus()
+
+    fun retryFromReport() {
+        val run = OperationCenter.run.value ?: return
+        OperationCenter.hideStatus()
+        if (run.kind == OperationKind.RESTORE) {
+            selectTab(EtgTab.IMPORT)
+            return
+        }
+        if (run.outcome == OperationOutcome.PARTIAL) {
+            val cats = run.issues.mapNotNull { it.category }.toSet()
+            if (cats.isNotEmpty()) {
+                _uiState.update { it.copy(exportConfig = it.exportConfig.copy(selectedCategories = cats)) }
+            }
+        }
+        selectTab(EtgTab.EXPORT)
+        openPreflight()
+    }
+
     fun readSettingsViaShizuku() {
         val res = createLocalizedContext(appContext, _uiState.value.langPref)
         when (ShizukuBridge.status(appContext)) {
@@ -704,13 +911,16 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun tryRootWifiRead() {
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
         viewModelScope.launch {
+            _uiState.update { it.copy(shizukuBusy = true) }
             val found = withContext(Dispatchers.IO) { WifiExporter.tryReadRootWifiXml() }
+            _uiState.update { it.copy(shizukuBusy = false) }
             if (found.isEmpty()) {
-                _uiState.update { it.copy(statusBannerMessage = "Root Wi-Fi read unavailable (device not rooted or denied). Use QR Scanner or XML import.") }
+                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.root_wifi_failed)) }
             } else {
                 found.forEach { addManualWifi(it) }
-                _uiState.update { it.copy(statusBannerMessage = "Loaded ${found.size} Wi-Fi networks via root") }
+                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.root_wifi_loaded, found.size)) }
             }
         }
     }
@@ -735,38 +945,16 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun exportToSafFile(uri: Uri) {
         val cfg = _uiState.value.exportConfig.copy(destinationMode = TransferMode.LOCAL_FILE)
         if (!validateConfigBeforeExport(cfg)) return
-        operationCancelled.set(false)
-        activeJob?.cancel()
-        activeJob = viewModelScope.launch {
-            val estBytes = estimatedSelectedBytes()
-            TransferForegroundService.startOrUpdate(appContext, "ETG Export", "Writing archive...", 0)
+        val estBytes = estimatedSelectedBytes()
+        val name = resolveDisplayName(uri) ?: uri.lastPathSegment ?: suggestedArchiveFileName()
+        launchTrackedExport(OperationKind.EXPORT_FILE, name, cfg) {
+            val out = appContext.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Cannot open output file")
+            val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
             try {
-                val manifest = withContext(Dispatchers.IO) {
-                    val out = appContext.contentResolver.openOutputStream(uri)
-                        ?: throw IllegalStateException("Cannot open output file")
-                    val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
-                    ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink ->
-                        ExportOrchestrator.runExport(
-                            context = appContext,
-                            config = cfg,
-                            sink = sink,
-                            estimatedTotalBytes = estBytes,
-                            isCancelled = { operationCancelled.get() },
-                            onProgress = ::updateOperationProgress,
-                            resolveIssues = ::awaitExportIssueDecisions
-                        )
-                    }
-                }
-                _uiState.update {
-                    it.copy(
-                        progress = OperationProgress(phase = OperationPhase.COMPLETED),
-                        statusBannerMessage = "Export complete (${manifest.entries.size} entries saved)"
-                    )
-                }
-            } catch (t: Throwable) {
-                handleOperationError(t)
+                ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink -> runOrchestrator(cfg, sink, estBytes) }
             } finally {
-                TransferForegroundService.stop(appContext)
+                runCatching { out.close() }
             }
         }
     }
@@ -780,63 +968,120 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
         val cfg = _uiState.value.exportConfig.copy(destinationMode = TransferMode.USB_DRIVE)
         if (!validateConfigBeforeExport(cfg)) return
-        operationCancelled.set(false)
-        activeJob?.cancel()
-        activeJob = viewModelScope.launch {
-            val estBytes = estimatedSelectedBytes()
-            val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            TransferForegroundService.startOrUpdate(appContext, "ETG USB Export", "Writing to USB...", 0)
-            try {
-                val manifest = withContext(Dispatchers.IO) {
-                    val rootDir = DocumentFile.fromTreeUri(appContext, treeUri)
-                        ?: throw IllegalStateException("Cannot access USB folder")
-                    val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
-                    if (cfg.usbUnpackedFolderMode) {
-                        val folderName = "ETG_Backup_$ts"
-                        val backupDir = rootDir.createDirectory(folderName)
-                            ?: throw IllegalStateException("Cannot create $folderName on USB")
-                        UsbFolderArchiveSink(appContext, backupDir, pw, { operationCancelled.get() }).use { sink ->
-                            ExportOrchestrator.runExport(
-                                context = appContext,
-                                config = cfg,
-                                sink = sink,
-                                estimatedTotalBytes = estBytes,
-                                isCancelled = { operationCancelled.get() },
-                                onProgress = ::updateOperationProgress,
-                                resolveIssues = ::awaitExportIssueDecisions
-                            )
-                        }
-                    } else {
-                        val fileName = suggestedArchiveFileName()
-                        val docFile = rootDir.createFile("application/octet-stream", fileName)
-                            ?: throw IllegalStateException("Cannot create $fileName on USB")
-                        val out = appContext.contentResolver.openOutputStream(docFile.uri)
-                            ?: throw IllegalStateException("Cannot open USB file stream")
-                        ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink ->
-                            ExportOrchestrator.runExport(
-                                context = appContext,
-                                config = cfg,
-                                sink = sink,
-                                estimatedTotalBytes = estBytes,
-                                isCancelled = { operationCancelled.get() },
-                                onProgress = ::updateOperationProgress,
-                                resolveIssues = ::awaitExportIssueDecisions
-                            )
-                        }
-                    }
+        val estBytes = estimatedSelectedBytes()
+        val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val targetName = if (cfg.usbUnpackedFolderMode) "ETG_Backup_$ts/" else suggestedArchiveFileName()
+        val rootLabel = runCatching { DocumentFile.fromTreeUri(appContext, treeUri)?.name }.getOrNull() ?: "USB"
+        launchTrackedExport(OperationKind.EXPORT_USB, "$rootLabel/$targetName", cfg) {
+            val rootDir = DocumentFile.fromTreeUri(appContext, treeUri)
+                ?: throw IllegalStateException("Cannot access USB folder")
+            val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
+            if (cfg.usbUnpackedFolderMode) {
+                val folderName = targetName.trimEnd('/')
+                val backupDir = rootDir.createDirectory(folderName)
+                    ?: throw IOException("Cannot create $folderName on USB")
+                UsbFolderArchiveSink(appContext, backupDir, pw, { operationCancelled.get() }).use { sink ->
+                    runOrchestrator(cfg, sink, estBytes)
                 }
-                _uiState.update {
-                    it.copy(
-                        progress = OperationProgress(phase = OperationPhase.COMPLETED),
-                        statusBannerMessage = "USB Export complete (${manifest.entries.size} entries)"
-                    )
+            } else {
+                val docFile = rootDir.createFile("application/octet-stream", targetName)
+                    ?: throw IOException("Cannot create $targetName on USB")
+                val out = appContext.contentResolver.openOutputStream(docFile.uri)
+                    ?: throw IOException("Cannot open USB file stream")
+                try {
+                    ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink -> runOrchestrator(cfg, sink, estBytes) }
+                } finally {
+                    runCatching { out.close() }
                 }
-            } catch (t: Throwable) {
-                handleOperationError(t)
-            } finally {
-                TransferForegroundService.stop(appContext)
             }
         }
+    }
+
+    private fun runOrchestrator(
+        cfg: ExportConfig,
+        sink: org.etg.migration.data.archive.ArchiveSink,
+        estBytes: Long
+    ): ArchiveManifest = ExportOrchestrator.runExport(
+        context = appContext,
+        config = cfg,
+        sink = sink,
+        estimatedTotalBytes = estBytes,
+        isCancelled = { operationCancelled.get() },
+        onProgress = ::updateOperationProgress,
+        resolveIssues = ::awaitExportIssueDecisions
+    )
+
+    private fun exportHeader(cfg: ExportConfig): List<String> = listOf(
+        "Categories: " + cfg.selectedCategories.joinToString(", "),
+        "Encrypted: ${cfg.encryptArchive && cfg.encryptionPassword.isNotBlank()}, videos: ${cfg.includeVideos}, " +
+            "APKs: ${cfg.includeApks}, blocked numbers: ${cfg.includeBlockedNumbers}, USB folder mode: ${cfg.usbUnpackedFolderMode}",
+        "Privileged: ${PrivilegedAccess.via(appContext)}, default SMS: ${PermissionHelper.isDefaultSmsApp(appContext)}, " +
+            "all files: ${PermissionHelper.hasAllFilesAccess(appContext)}"
+    )
+
+    private fun launchTrackedExport(
+        kind: OperationKind,
+        destination: String,
+        cfg: ExportConfig,
+        body: () -> ArchiveManifest
+    ) {
+        operationCancelled.set(false)
+        activeJob?.cancel()
+        OperationCenter.start(kind, destination, exportHeader(cfg), exportConfig = cfg)
+        CrashReporter.markOperationStarted(appContext)
+        _uiState.update { it.copy(movedDetail = null) }
+        EtgNotifications.cancelResult(appContext)
+        lastNotifyAt = 0L
+        _uiState.update { it.copy(showPreflight = false, progress = OperationProgress(phase = OperationPhase.EXPORTING)) }
+        TransferForegroundService.startForRun(appContext)
+        OperationCenter.showStatus()
+        activeJob = OperationCenter.scope.launch {
+            try {
+                val manifest = withContext(Dispatchers.IO) { body() }
+                OperationCenter.completeExport(manifest)
+                _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.COMPLETED)) }
+            } catch (t: Throwable) {
+                finishWithError(t, kind)
+            } finally {
+                finishTracked()
+            }
+        }
+    }
+
+    private fun finishWithError(t: Throwable, kind: OperationKind) {
+        if (operationCancelled.get() || t is kotlinx.coroutines.CancellationException) {
+            OperationCenter.cancelled()
+            _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.CANCELLED)) }
+        } else {
+            OperationCenter.fail(t, classifyFailure(t, kind))
+            _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.ERROR, errorMessage = t.message)) }
+        }
+    }
+
+    private fun finishTracked() {
+        CrashReporter.markOperationFinished(appContext, OperationCenter.run.value)
+        TransferForegroundService.stop(appContext)
+        OperationCenter.run.value?.let { EtgNotifications.postResult(appContext, it) }
+        OperationCenter.showStatus()
+        refreshSystemCapabilities()
+    }
+
+    private fun classifyFailure(t: Throwable, kind: OperationKind): FailureCause {
+        val chain = generateSequence(t) { it.cause }.take(8).toList()
+        val text = chain.joinToString(" | ") { "${it.javaClass.simpleName}: ${it.message}" }.lowercase(Locale.US)
+        if ("enospc" in text || "no space" in text) return FailureCause.NO_SPACE
+        if (chain.any { it is SecurityException }) return FailureCause.NO_PERMISSION
+        val ioBroken = chain.any { it is IOException }
+        if (kind == OperationKind.EXPORT_USB && ioBroken) {
+            val usbGone = runCatching { StorageInspector.listRemovableUsbVolumes(appContext).isEmpty() }.getOrDefault(false)
+            val usbHints = listOf("enodev", "enxio", "eio", "no such device", "input/output", "broken pipe", "epipe",
+                "enoent", "transport endpoint", "not connected", "ebadf", "bad file descriptor")
+            if (usbGone || usbHints.any { it in text }) return FailureCause.USB_REMOVED
+        }
+        if (chain.any { it is SinkBrokenException } || (ioBroken && ("enoent" in text || "not found" in text))) {
+            return FailureCause.DESTINATION_GONE
+        }
+        return FailureCause.UNKNOWN
     }
 
     fun launchTransferAsSender(linkMode: TransferLinkMode) {
@@ -1265,9 +1510,45 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openImportUsbFolder(treeUri: Uri) {
-        val doc = DocumentFile.fromTreeUri(appContext, treeUri)
-        val name = doc?.name ?: "USB Folder"
-        inspectImportSource(ArchiveSource.UsbFolder(treeUri, name), password = null)
+        runCatching { appContext.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    importCandidates = null,
+                    importResult = null,
+                    progress = OperationProgress(phase = OperationPhase.INSPECTING, currentItemLabel = res.getString(R.string.import_searching))
+                )
+            }
+            val (rootName, found) = withContext(Dispatchers.IO) {
+                val name = runCatching { DocumentFile.fromTreeUri(appContext, treeUri)?.name }.getOrNull() ?: "USB"
+                name to runCatching { BackupLocator.find(appContext, treeUri) }.getOrDefault(emptyList())
+            }
+            _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.IDLE)) }
+            when (found.size) {
+                0 -> _uiState.update {
+                    it.copy(
+                        importSource = ArchiveSource.UsbFolder(treeUri, rootName),
+                        importPreview = ImportPreview(sourceLabel = rootName, errorMessage = NO_BACKUP_FOUND)
+                    )
+                }
+                1 -> inspectImportSource(BackupLocator.toSource(treeUri, found.first()), password = null)
+                else -> _uiState.update {
+                    it.copy(importPreview = null, importCandidates = ImportCandidates(treeUri, rootName, found))
+                }
+            }
+        }
+    }
+
+    fun chooseImportCandidate(candidate: BackupCandidate) {
+        val pending = _uiState.value.importCandidates ?: return
+        _uiState.update { it.copy(importCandidates = null, importPassword = "") }
+        inspectImportSource(BackupLocator.toSource(pending.treeUri, candidate), password = null)
+    }
+
+    fun dismissImportCandidates() {
+        _uiState.update { it.copy(importCandidates = null) }
     }
 
     fun setImportPassword(pw: String) {
@@ -1319,8 +1600,21 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
         operationCancelled.set(false)
         activeJob?.cancel()
-        activeJob = viewModelScope.launch {
-            TransferForegroundService.startOrUpdate(appContext, "ETG Restore", "Restoring to GrapheneOS...")
+        OperationCenter.start(
+            OperationKind.RESTORE,
+            preview.sourceLabel,
+            listOf("Categories: " + state.importSelectedCategories.joinToString(", "), "Encrypted: ${preview.isEncrypted}"),
+            restoreManifest = preview.manifest,
+            restoreCategories = state.importSelectedCategories
+        )
+        CrashReporter.markOperationStarted(appContext)
+        _uiState.update { it.copy(movedDetail = null) }
+        EtgNotifications.cancelResult(appContext)
+        lastNotifyAt = 0L
+        _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.IMPORTING)) }
+        TransferForegroundService.startForRun(appContext)
+        OperationCenter.showStatus()
+        activeJob = OperationCenter.scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     val pw = if (preview.isEncrypted) state.importPassword else null
@@ -1333,20 +1627,19 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                         onProgress = ::updateOperationProgress
                     )
                 }
+                OperationCenter.completeRestore(result)
                 _uiState.update {
                     it.copy(
                         importResult = result,
                         progress = OperationProgress(phase = OperationPhase.COMPLETED),
-                        statusBannerMessage = if (result.issues.isEmpty()) "Restore finished!" else null,
                         issueSession = result.issues.takeIf { list -> list.isNotEmpty() }
                             ?.let { list -> IssueSession(IssuePhase.IMPORT, list, list) }
                     )
                 }
-                refreshSystemCapabilities()
             } catch (t: Throwable) {
-                handleOperationError(t)
+                finishWithError(t, OperationKind.RESTORE)
             } finally {
-                TransferForegroundService.stop(appContext)
+                finishTracked()
             }
         }
     }
@@ -1419,8 +1712,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         if (session.pending.isEmpty() && !session.finished) {
             exportIssuesDone?.complete(Unit)
             val summary = session.copy(finished = true, busy = false)
+            if (session.phase == IssuePhase.IMPORT) OperationCenter.replaceIssues(summary.skipped)
+            val trackedExport = session.phase == IssuePhase.EXPORT && OperationCenter.run.value?.isRunning == true
             _uiState.update {
-                it.copy(issueSession = if (summary.skipped.isEmpty()) null else summary)
+                it.copy(issueSession = if (summary.skipped.isEmpty() || trackedExport) null else summary)
             }
             if (summary.skipped.isEmpty()) {
                 _uiState.update { it.copy(statusBannerMessage = createLocalizedContext(appContext, it.langPref).getString(R.string.issue_all_fixed)) }
@@ -1503,6 +1798,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelActiveOperation() {
         operationCancelled.set(true)
+        OperationCenter.cancelled()
         exportIssuesDone?.complete(Unit)
         _uiState.update { it.copy(issueSession = null) }
         activeJob?.cancel()
@@ -1526,6 +1822,14 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateOperationProgress(p: OperationProgress) {
         _uiState.update { it.copy(progress = p) }
+        val run = OperationCenter.run.value ?: return
+        if (!run.isRunning) return
+        OperationCenter.progress(p)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNotifyAt >= 800L) {
+            lastNotifyAt = now
+            OperationCenter.run.value?.let { EtgNotifications.updateProgress(appContext, it) }
+        }
     }
 
     private fun handleOperationError(t: Throwable) {
@@ -1549,6 +1853,8 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        exportIssuesDone?.complete(Unit)
+        removeShizukuObserver()
         stopTransferSender()
         nsdDiscovery.stopDiscovery()
         wifiDirect.unregister()

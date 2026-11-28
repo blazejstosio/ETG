@@ -406,6 +406,7 @@ data class ExportConfig(
     val selectedCategories: Set<ExportCategory> = ExportCategory.entries.toSet(),
     val includeVideos: Boolean = true,
     val includeApks: Boolean = true,
+    val includeBlockedNumbers: Boolean = true,
     val encryptArchive: Boolean = true,
     val encryptionPassword: String = "",
     val destinationMode: TransferMode = TransferMode.LOCAL_FILE,

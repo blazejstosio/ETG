@@ -1,7 +1,9 @@
 package org.etg.migration
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,7 +53,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,8 +71,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.etg.migration.service.CrashReporter
+import org.etg.migration.service.EtgNotifications
+import org.etg.migration.service.OperationCenter
+import org.etg.migration.service.OperationKind
+import org.etg.migration.service.OperationOutcome
+import org.etg.migration.service.OperationRun
+import org.etg.migration.ui.screens.OperationStatusScreen
 import org.etg.migration.ui.EtgTab
 import org.etg.migration.ui.EtgViewModel
+import org.etg.migration.ui.components.CrashReportDialog
 import org.etg.migration.ui.components.OperationProgressDialog
 import org.etg.migration.ui.screens.ExportScreen
 import org.etg.migration.ui.screens.GuideAndSettingsScreen
@@ -75,6 +88,7 @@ import org.etg.migration.ui.screens.ImportScreen
 import org.etg.migration.ui.screens.TransferScreen
 import org.etg.migration.ui.theme.EtgLanguagePreference
 import org.etg.migration.ui.theme.EtgTheme
+import org.etg.migration.ui.theme.createLocalizedContext
 import org.etg.migration.ui.theme.GrapheneLogoMark
 import org.etg.migration.ui.theme.GrapheneMenuBar
 import org.etg.migration.ui.theme.GrapheneMenuBarActive
@@ -83,10 +97,12 @@ import org.etg.migration.ui.theme.LocalGrapheneColors
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReporter.install(this)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
+        handleIntent(intent)
         setContent {
             val vm: EtgViewModel = viewModel()
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -95,8 +111,21 @@ class MainActivity : ComponentActivity() {
                 themePreference = state.themePref,
                 languagePreference = state.langPref
             ) {
-                EtgRootScreen(viewModel = vm)
+                EtgRootScreen(viewModel = vm, onMoveToBack = { moveTaskToBack(true) })
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.action == EtgNotifications.ACTION_OPEN_STATUS) {
+            OperationCenter.showStatus()
+            EtgNotifications.cancelResult(this)
         }
     }
 }
@@ -115,8 +144,13 @@ private val NAV_DESTINATIONS = listOf(
 )
 
 @Composable
-private fun EtgRootScreen(viewModel: EtgViewModel) {
+private fun EtgRootScreen(viewModel: EtgViewModel, onMoveToBack: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val run by OperationCenter.run.collectAsStateWithLifecycle()
+    val statusVisible by OperationCenter.statusVisible.collectAsStateWithLifecycle()
+    val currentRun = run
+
+    BackHandler(enabled = currentRun?.isRunning == true && !statusVisible) { onMoveToBack() }
     val g = LocalGrapheneColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -178,32 +212,67 @@ private fun EtgRootScreen(viewModel: EtgViewModel) {
                     .consumeWindowInsets(innerPadding)
                     .imePadding()
             ) {
-                AnimatedContent(
-                    targetState = state.selectedTab,
-                    transitionSpec = {
-                        (fadeIn(tween(220, delayMillis = 40)) +
-                            slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
-                            fadeOut(tween(120))
-                    },
-                    label = "tabTransition"
-                ) { tab ->
-                    when (tab) {
-                        EtgTab.EXPORT -> ExportScreen(state = state, viewModel = viewModel)
-                        EtgTab.IMPORT -> ImportScreen(state = state, viewModel = viewModel)
-                        EtgTab.TRANSFER -> TransferScreen(state = state, viewModel = viewModel)
-                        EtgTab.GUIDE -> GuideAndSettingsScreen(state = state, viewModel = viewModel)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (currentRun != null && !statusVisible && (currentRun.isRunning || !currentRun.acknowledged)) {
+                        RunBanner(run = currentRun, onClick = { viewModel.showOperationStatus() })
+                    }
+                    AnimatedContent(
+                        modifier = Modifier.weight(1f),
+                        targetState = state.selectedTab,
+                        transitionSpec = {
+                            (fadeIn(tween(220, delayMillis = 40)) +
+                                slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                fadeOut(tween(120))
+                        },
+                        label = "tabTransition"
+                    ) { tab ->
+                        when (tab) {
+                            EtgTab.EXPORT -> ExportScreen(state = state, viewModel = viewModel)
+                            EtgTab.IMPORT -> ImportScreen(state = state, viewModel = viewModel)
+                            EtgTab.TRANSFER -> TransferScreen(state = state, viewModel = viewModel)
+                            EtgTab.GUIDE -> GuideAndSettingsScreen(state = state, viewModel = viewModel)
+                        }
                     }
                 }
             }
         }
+
+        if (currentRun != null && statusVisible) {
+            OperationStatusScreen(
+                run = currentRun,
+                isDefaultSmsApp = state.isDefaultSmsApp,
+                onHide = { viewModel.hideOperationStatus() },
+                onCancel = { viewModel.cancelActiveOperation() },
+                onRetry = { viewModel.retryFromReport() },
+                movedDetail = state.movedDetail,
+                onOpenCategory = { viewModel.openMovedDetail(it) },
+                onCloseDetail = { viewModel.closeMovedDetail() }
+            )
+        }
+    }
+
+    val crashContext = LocalContext.current
+    var crashReport by remember {
+        mutableStateOf(CrashReporter.pending(crashContext, createLocalizedContext(crashContext, state.langPref)))
+    }
+    crashReport?.let { report ->
+        CrashReportDialog(
+            report = report,
+            onClose = {
+                CrashReporter.clear(crashContext, report)
+                crashReport = null
+            }
+        )
     }
 
     val issueSession = state.issueSession
     if (issueSession == null) {
-        OperationProgressDialog(
-            progress = state.progress,
-            onCancel = { viewModel.cancelActiveOperation() }
-        )
+        if (currentRun?.isRunning != true) {
+            OperationProgressDialog(
+                progress = state.progress,
+                onCancel = { viewModel.cancelActiveOperation() }
+            )
+        }
     } else {
         org.etg.migration.ui.components.IssueDialog(
             session = issueSession,
@@ -211,6 +280,38 @@ private fun EtgRootScreen(viewModel: EtgViewModel) {
             onRetry = viewModel::retryIssue,
             onClose = viewModel::dismissIssues
         )
+    }
+}
+
+@Composable
+private fun RunBanner(run: OperationRun, onClick: () -> Unit) {
+    val g = LocalGrapheneColors.current
+    val kind = stringResource(
+        when (run.kind) {
+            OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
+            OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
+            OperationKind.RESTORE -> R.string.st_kind_restore
+        }
+    )
+    val (text, color) = when (run.outcome) {
+        OperationOutcome.RUNNING -> (run.percent()?.let { stringResource(R.string.st_banner_running, kind, it) } ?: kind) to g.accentCyan
+        OperationOutcome.SUCCESS -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_done)) to g.verifiedEmerald
+        OperationOutcome.PARTIAL -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_partial)) to g.warningAmber
+        OperationOutcome.FAILED -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_failed)) to g.errorRed
+        OperationOutcome.CANCELLED -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_cancelled)) to g.textSecondary
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .background(color.copy(alpha = if (g.isDark) 0.14f else 0.1f))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge, color = g.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (run.isRunning) {
+            org.etg.migration.ui.theme.EtgProgressBar(fraction = run.percent()?.let { it / 100f }, height = 4.dp)
+        }
     }
 }
 

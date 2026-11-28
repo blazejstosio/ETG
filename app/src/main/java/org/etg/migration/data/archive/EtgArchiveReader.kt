@@ -40,7 +40,13 @@ import javax.crypto.AEADBadTagException
 sealed class ArchiveSource {
     data class SafUri(val uri: Uri, val displayName: String) : ArchiveSource()
     data class LocalFile(val file: File) : ArchiveSource()
-    data class UsbFolder(val treeUri: Uri, val displayName: String) : ArchiveSource()
+    data class UsbFolder(val treeUri: Uri, val displayName: String, val subFolder: String = "") : ArchiveSource()
+}
+
+fun ArchiveSource.UsbFolder.resolveRoot(context: Context): DocumentFile? {
+    val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
+    if (subFolder.isBlank()) return root
+    return root.findFile(subFolder)?.takeIf { it.isDirectory }
 }
 
 object EtgArchiveReader {
@@ -56,7 +62,7 @@ object EtgArchiveReader {
         }
 
         if (source is ArchiveSource.UsbFolder) {
-            return inspectUsbFolder(context, source.treeUri, label, password)
+            return inspectUsbFolder(context, source, label, password)
         }
 
         val encrypted = detectEncryptedArchive(context, source)
@@ -144,14 +150,15 @@ object EtgArchiveReader {
 
     private fun inspectUsbFolder(
         context: Context,
-        treeUri: Uri,
+        source: ArchiveSource.UsbFolder,
         label: String,
         password: String?
     ): ImportPreview {
-        val rootDir = DocumentFile.fromTreeUri(context, treeUri)
+        val rootDir = source.resolveRoot(context)
             ?: return ImportPreview(sourceLabel = label, errorMessage = "Invalid USB folder URI")
 
         val manifestDoc = rootDir.findFile("manifest.json")
+            ?: rootDir.findFile("manifest.json" + UsbFolderArchiveSink.ENCRYPTED_SUFFIX)
             ?: return ImportPreview(sourceLabel = label, errorMessage = "manifest.json not found in selected USB folder")
 
         val isEncrypted = detectEncryptedDoc(context, manifestDoc)
@@ -379,7 +386,7 @@ object EtgArchiveReader {
 
             try {
                 if (source is ArchiveSource.UsbFolder) {
-                    val rootDir = DocumentFile.fromTreeUri(context, source.treeUri)
+                    val rootDir = source.resolveRoot(context)
                         ?: throw IllegalStateException("USB root inaccessible")
                     traverseUsbFolder(context, rootDir, "", password, ::handleStreamEntry)
                 } else {
@@ -627,8 +634,11 @@ object EtgArchiveReader {
 
     private fun findNestedDoc(root: DocumentFile, relPath: String): DocumentFile? {
         var cur: DocumentFile = root
-        for (part in relPath.split('/').filter { it.isNotBlank() }) {
-            cur = cur.findFile(part) ?: return null
+        val parts = relPath.split('/').filter { it.isNotBlank() }
+        for ((i, part) in parts.withIndex()) {
+            cur = cur.findFile(part)
+                ?: (if (i == parts.lastIndex) cur.findFile(part + UsbFolderArchiveSink.ENCRYPTED_SUFFIX) else null)
+                ?: return null
         }
         return cur
     }
@@ -654,10 +664,14 @@ object EtgArchiveReader {
                 val header = ByteArray(EtgCryptoFormat.HEADER_SIZE)
                 val n = raw.read(header)
                 raw.reset()
-                val stream: InputStream = if (n >= EtgCryptoFormat.HEADER_SIZE && EtgCryptoFormat.isEncryptedEtgHeader(header)) {
+                val encrypted = n >= EtgCryptoFormat.HEADER_SIZE && EtgCryptoFormat.isEncryptedEtgHeader(header)
+                val stream: InputStream = if (encrypted) {
                     EtgChunkedCipherInputStream.open(raw, password.orEmpty())
                 } else raw
-                stream.use { handler(path, it) }
+                val logicalPath = if (encrypted && path.endsWith(UsbFolderArchiveSink.ENCRYPTED_SUFFIX)) {
+                    path.removeSuffix(UsbFolderArchiveSink.ENCRYPTED_SUFFIX)
+                } else path
+                stream.use { handler(logicalPath, it) }
             }
         }
     }

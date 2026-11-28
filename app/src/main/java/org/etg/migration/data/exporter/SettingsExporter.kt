@@ -18,7 +18,7 @@ import kotlinx.serialization.encodeToString
 import org.etg.migration.data.PermissionHelper
 import org.etg.migration.data.archive.ArchiveSink
 import org.etg.migration.data.archive.EtgJson
-import org.etg.migration.data.shizuku.ShizukuBridge
+import org.etg.migration.data.shizuku.PrivilegedAccess
 import org.etg.migration.model.AppPackageEntry
 import org.etg.migration.model.BluetoothDeviceEntry
 import org.etg.migration.model.CategoryImportStat
@@ -306,7 +306,7 @@ object SettingsExporter {
             )
         }
 
-        val shizuku = ShizukuBridge.status(context) == ShizukuBridge.Status.READY
+        val shizuku = PrivilegedAccess.isAvailable(context)
         val canWrite = PermissionHelper.canWriteSystemSettings(context)
         val cr = context.contentResolver
         for ((key, value) in snapshot.writableSystemSettings) {
@@ -314,7 +314,7 @@ object SettingsExporter {
             val def = SettingsCatalog.def(key)
             if (def != null && !SettingsCatalog.isValid(def, value)) continue
             val ok = when {
-                shizuku -> runCatching { ShizukuBridge.putSetting("system", key, value) }.getOrDefault(false) ||
+                shizuku -> runCatching { PrivilegedAccess.putSetting(context, "system", key, value) }.getOrDefault(false) ||
                     (canWrite && runCatching { Settings.System.putString(cr, key, value) }.getOrDefault(false))
                 canWrite -> runCatching { Settings.System.putString(cr, key, value) }.getOrDefault(false)
                 else -> {

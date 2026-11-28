@@ -13,12 +13,12 @@ import java.io.File
 object StorageInspector {
     const val FAT32_SAFE_LIMIT_BYTES = 3_800_000_000L
 
-    fun listStorageVolumes(context: Context): List<StorageVolumeInfo> {
+    fun listStorageVolumes(context: Context): List<StorageVolumeInfo> = runCatching {
         val sm = context.getSystemService(StorageManager::class.java) ?: return emptyList()
         val result = mutableListOf<StorageVolumeInfo>()
-        for (vol in sm.storageVolumes) {
+        for (vol in sm.storageVolumes) runCatching {
             if (vol.state != Environment.MEDIA_MOUNTED && vol.state != Environment.MEDIA_MOUNTED_READ_ONLY) {
-                continue
+                return@runCatching
             }
             val dir = resolveVolumeDirectory(vol)
             val stats = dir?.let { readStatFs(it) }
@@ -33,8 +33,8 @@ object StorageInspector {
                 freeBytes = stats?.second ?: 0L
             )
         }
-        return result
-    }
+        result
+    }.getOrDefault(emptyList())
 
     fun listRemovableUsbVolumes(context: Context): List<StorageVolumeInfo> =
         listStorageVolumes(context).filter { it.isRemovableUsb }

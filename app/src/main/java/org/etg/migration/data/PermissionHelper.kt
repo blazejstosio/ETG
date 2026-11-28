@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
+import org.etg.migration.model.ExportCategory
 
 object PermissionHelper {
     fun hasPermission(context: Context, permission: String): Boolean =
@@ -123,6 +124,39 @@ object PermissionHelper {
         }
         return list.toTypedArray()
     }
+
+    private val ALL_FILES_CATEGORIES = setOf(
+        ExportCategory.CHAT_BACKUPS,
+        ExportCategory.DOCUMENTS_DOWNLOADS,
+        ExportCategory.VAULT_KEYS_2FA
+    )
+
+    fun needsAllFilesAccess(category: ExportCategory): Boolean = category in ALL_FILES_CATEGORIES
+
+    fun missingRuntimeFor(context: Context, category: ExportCategory, includeVideos: Boolean): List<String> = when (category) {
+        ExportCategory.CONTACTS -> if (hasContactsRead(context)) emptyList() else listOf(Manifest.permission.READ_CONTACTS)
+        ExportCategory.MESSAGES_SMS_MMS -> if (hasSmsRead(context)) emptyList() else listOf(Manifest.permission.READ_SMS)
+        ExportCategory.CALL_LOG -> if (hasCallLogRead(context)) emptyList() else listOf(Manifest.permission.READ_CALL_LOG)
+        ExportCategory.CALENDAR -> if (hasCalendarRead(context)) emptyList() else listOf(Manifest.permission.READ_CALENDAR)
+        ExportCategory.PHOTOS_VIDEOS ->
+            if (hasImagesRead(context) && (!includeVideos || hasVideosRead(context))) emptyList()
+            else mediaPermissionsToRequest(includeAudio = false).toList()
+        ExportCategory.AUDIO_RINGTONES -> when {
+            hasAudioRead(context) -> emptyList()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(Manifest.permission.READ_MEDIA_AUDIO)
+            else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        ExportCategory.SYSTEM_SETTINGS ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothConnect(context)) {
+                listOf(Manifest.permission.BLUETOOTH_CONNECT)
+            } else emptyList()
+        else -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && needsAllFilesAccess(category) && !hasAllFilesAccess(context)) {
+            mediaPermissionsToRequest(includeAudio = false).toList()
+        } else emptyList()
+    }
+
+    fun isOptionalPermission(permission: String): Boolean =
+        permission == Manifest.permission.BLUETOOTH_CONNECT || permission == "android.permission.POST_NOTIFICATIONS"
 
     fun allCoreRuntimePermissions(): Array<String> {
         val perms = mutableListOf(

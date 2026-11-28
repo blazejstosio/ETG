@@ -279,6 +279,7 @@ fun WifiQrPreviewDialog(
         )
 
         if (entry.password.isNotBlank()) {
+            var showPassword by remember(entry) { mutableStateOf(false) }
             val shape = RoundedCornerShape(EtgDimens.controlRadius)
             Row(
                 modifier = Modifier
@@ -302,13 +303,20 @@ fun WifiQrPreviewDialog(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = entry.password,
+                    text = if (showPassword) entry.password else maskSecret(entry.password),
                     style = MonoTechnicalStyle,
-                    color = g.textPrimary,
+                    color = if (showPassword) g.textPrimary else g.textSecondary,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                org.etg.migration.ui.theme.EtgIconButton(
+                    iconRes = if (showPassword) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
+                    onClick = { showPassword = !showPassword },
+                    contentDescription = stringResource(if (showPassword) R.string.pw_hide else R.string.pw_show),
+                    size = 30.dp
+                )
+                Spacer(Modifier.width(10.dp))
                 Icon(
                     painter = painterResource(R.drawable.ic_copy),
                     contentDescription = stringResource(R.string.action_copy),

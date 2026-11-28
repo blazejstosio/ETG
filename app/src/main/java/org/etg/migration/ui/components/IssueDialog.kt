@@ -217,6 +217,12 @@ private fun CategoryLine(issue: TransferIssue, session: IssueSession) {
     }
 }
 
+@Composable
+fun issueDisplayName(issue: TransferIssue): String = issueName(issue)
+
+@Composable
+fun issueReasonText(issue: TransferIssue): String = reasonText(issue)
+
 private val REASONS_WITH_INLINE_DETAIL = setOf(IssueReason.APP_NOT_INSTALLED)
 
 @Composable
