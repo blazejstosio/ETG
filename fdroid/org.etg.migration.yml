@@ -12,14 +12,14 @@ RepoType: git
 Repo: https://github.com/blazejstosio/ETG.git
 
 Builds:
-  - versionName: 1.1.1
-    versionCode: 3
-    commit: 1a2b2014476fc986721dde0e73043818aa1548b6
+  - versionName: 1.1.2
+    versionCode: 4
+    commit: 9e2756e5242cec557ca3480d9c2ecb095279339d
     subdir: app
     gradle:
       - yes
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.1.1
-CurrentVersionCode: 3
+CurrentVersion: 1.1.2
+CurrentVersionCode: 4
