@@ -1,0 +1,3 @@
+- Przywracanie pokazuje prędkość odczytu, pozostały czas i postęp według rozmiaru
+- Średnia prędkość w raporcie liczy tylko czas czytania
+- Mała ukryta niespodzianka

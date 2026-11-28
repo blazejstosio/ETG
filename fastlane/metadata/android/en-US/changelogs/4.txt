@@ -1,0 +1,3 @@
+- Restore shows read speed, remaining time and progress by size
+- Average speed in the report counts only reading time
+- A small hidden surprise
