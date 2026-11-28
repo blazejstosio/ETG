@@ -66,6 +66,7 @@ object EtgNotifications {
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
             OperationKind.RESTORE -> R.string.st_kind_restore
+            OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }
     )
 
@@ -134,7 +135,7 @@ object EtgNotifications {
             )
             OperationOutcome.PARTIAL -> Triple(
                 res.getString(R.string.nt_partial_title, kind),
-                res.getString(R.string.nt_partial_text, run.issues.size.coerceAtLeast(run.categories.sumOf { it.failed })),
+                res.getString(R.string.nt_partial_text, run.issues.size.coerceAtLeast(run.categories.sumOf { it.failed }) + run.pendingTotal),
                 android.R.drawable.stat_sys_warning
             )
             else -> Triple(

@@ -159,6 +159,8 @@ private fun EtgRootScreen(viewModel: EtgViewModel, onMoveToBack: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.onResumeRefresh()
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.onPauseHook()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -291,6 +293,7 @@ private fun RunBanner(run: OperationRun, onClick: () -> Unit) {
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
             OperationKind.RESTORE -> R.string.st_kind_restore
+            OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }
     )
     val (text, color) = when (run.outcome) {

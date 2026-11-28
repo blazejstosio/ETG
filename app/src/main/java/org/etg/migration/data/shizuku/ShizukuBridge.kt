@@ -51,6 +51,9 @@ object ShizukuBridge {
         context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
             ?: Intent(Intent.ACTION_VIEW, "https://shizuku.rikka.app/download/".toUri())
 
+    fun userDeniedForever(): Boolean =
+        runCatching { Shizuku.pingBinder() && Shizuku.shouldShowRequestPermissionRationale() }.getOrDefault(false)
+
     fun observeBinder(onChange: () -> Unit): () -> Unit {
         val received = Shizuku.OnBinderReceivedListener { onChange() }
         val dead = Shizuku.OnBinderDeadListener { onChange() }
@@ -168,18 +171,39 @@ object ShizukuBridge {
 
     private fun unquoteKey(value: String): String = value.removeSurrounding("\"")
 
-    fun exec(vararg cmd: String): String {
+    private fun newProcess(cmd: Array<String>): Process {
         val m = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
             Array<String>::class.java,
             Array<String>::class.java,
             String::class.java
         ).apply { isAccessible = true }
-        val process = m.invoke(null, arrayOf(*cmd), null, null) as Process
+        return m.invoke(null, cmd, null, null) as Process
+    }
+
+    fun exec(vararg cmd: String): String {
+        val process = newProcess(arrayOf(*cmd))
         return try {
             val out = process.inputStream.bufferedReader().readText()
             process.waitFor()
             out
+        } finally {
+            runCatching { process.destroy() }
+        }
+    }
+
+    fun execWithInput(cmd: Array<String>, input: java.io.File?): ExecResult {
+        val process = newProcess(cmd)
+        return try {
+            val errText = StringBuilder()
+            val errReader = Thread {
+                runCatching { process.errorStream.bufferedReader().use { errText.append(it.readText()) } }
+            }.apply { isDaemon = true; start() }
+            process.outputStream.use { out -> input?.inputStream()?.use { it.copyTo(out, 64 * 1024) } }
+            val out = process.inputStream.bufferedReader().readText()
+            val code = process.waitFor()
+            errReader.join(2_000)
+            ExecResult(code, (out + "\n" + errText).trim())
         } finally {
             runCatching { process.destroy() }
         }

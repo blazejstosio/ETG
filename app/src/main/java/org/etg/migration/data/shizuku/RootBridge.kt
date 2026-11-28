@@ -69,6 +69,21 @@ object RootBridge {
         return run(line, 20) ?: error("root command failed")
     }
 
+    fun execWithInput(cmd: Array<String>, input: File?): ExecResult {
+        val line = cmd.joinToString(" ") { arg ->
+            if (arg.isNotEmpty() && arg.all { it.isLetterOrDigit() || it in "-_./=:," }) arg else "'" + arg.replace("'", "'\\''") + "'"
+        }
+        val process = ProcessBuilder("su", "-c", line).redirectErrorStream(true).start()
+        return try {
+            process.outputStream.use { out -> input?.inputStream()?.use { it.copyTo(out, 64 * 1024) } }
+            val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+            val finished = process.waitFor(120, TimeUnit.SECONDS)
+            ExecResult(if (finished) process.exitValue() else -1, out.trim())
+        } finally {
+            runCatching { process.destroy() }
+        }
+    }
+
     fun readSettings(keys: List<Pair<String, String>>): Map<Pair<String, String>, String> {
         if (keys.isEmpty()) return emptyMap()
         val sep = "__ETG_SEP__"

@@ -79,14 +79,18 @@ object MovedItemsResolver {
         val summary = buildList {
             if (stat != null) {
                 add(res.getString(R.string.mv_restore_summary, stat.importedCount, stat.skippedDuplicates, stat.failedCount))
+                if (stat.pendingCount > 0) add(res.getString(R.string.mv_restore_pending, stat.pendingCount))
                 if (stat.notes.isNotBlank()) add(stat.notes)
             }
         }
         val labels = run.collected[category]
+        val pendingLabels = run.pendingItems[category].orEmpty()
+        val pendingNote = res.getString(R.string.mv_pending_item)
         val items = when {
             !labels.isNullOrEmpty() -> labels.map { MovedItem(title = it) }
+            pendingLabels.isNotEmpty() -> emptyList()
             else -> files(run, category)
-        }
+        } + pendingLabels.map { MovedItem(title = it, subtitle = pendingNote) }
         return MovedDetail(category, loading = false, summary = summary, items = items)
     }
 

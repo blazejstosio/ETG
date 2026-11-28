@@ -1,5 +1,8 @@
 package org.etg.migration.ui.screens
 
+import org.etg.migration.data.archive.RestoreFinisher
+import androidx.compose.runtime.mutableIntStateOf
+import org.etg.migration.ui.components.RestorePreflightSheet
 import org.etg.migration.ui.ImportCandidates
 import org.etg.migration.ui.NO_BACKUP_FOUND
 import org.etg.migration.data.archive.BackupCandidate
@@ -101,6 +104,14 @@ fun ImportScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshSystemCapabilities()
+    }
+
+    if (state.showRestorePreflight) {
+        RestorePreflightSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { viewModel.closeRestorePreflight() }
+        )
     }
 
     state.importCandidates?.let { found ->
@@ -383,7 +394,7 @@ fun ImportScreen(
                 item(key = "restore_cta") {
                     EtgButton(
                         text = stringResource(R.string.import_restore_selected, state.importSelectedCategories.size),
-                        onClick = { viewModel.runRestore() },
+                        onClick = { viewModel.openRestorePreflight() },
                         enabled = state.importSelectedCategories.isNotEmpty(),
                         iconRes = R.drawable.ic_download,
                         tone = EtgTone.SUCCESS,
@@ -483,16 +494,32 @@ fun ImportScreen(
                                 StatusPill(text = "${result.wifiNetworksToSave.size}", color = g.accentCyan)
                             }
                         )
+                        EtgButton(
+                            text = stringResource(R.string.restore_auto_finish),
+                            onClick = { viewModel.openRestorePreflight(finishMode = true) },
+                            iconRes = R.drawable.ic_key,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            EtgButton(
-                                text = stringResource(R.string.restore_wifi_action, result.wifiNetworksToSave.size),
-                                onClick = {
-                                    val intent = WifiExporter.buildSaveNetworksIntent(result.wifiNetworksToSave)
-                                    if (intent != null) context.startActivity(intent)
-                                },
-                                iconRes = R.drawable.ic_wifi,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            val nets = remember(result.wifiNetworksToSave) { RestoreFinisher.uniqueNetworks(result.wifiNetworksToSave) }
+                            var batchStart by remember(result.wifiNetworksToSave) { mutableIntStateOf(0) }
+                            val batchLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                                batchStart += WIFI_BATCH
+                            }
+                            if (batchStart < nets.size) {
+                                val end = minOf(batchStart + WIFI_BATCH, nets.size)
+                                EtgButton(
+                                    text = stringResource(R.string.restore_wifi_batch, batchStart + 1, end, nets.size),
+                                    onClick = {
+                                        val intent = WifiExporter.buildSaveNetworksIntent(nets.subList(batchStart, end))
+                                        if (intent != null) runCatching { batchLauncher.launch(intent) } else batchStart += WIFI_BATCH
+                                    },
+                                    iconRes = R.drawable.ic_wifi,
+                                    tone = EtgTone.NEUTRAL,
+                                    style = EtgButtonStyle.OUTLINE,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                         result.wifiNetworksToSave.forEachIndexed { idx, net ->
                             if (idx > 0) EtgDivider()
@@ -629,6 +656,12 @@ fun ImportScreen(
                             trailing = {
                                 StatusPill(text = "${result.extractedApkEntries.size}", color = g.accentCyan)
                             }
+                        )
+                        EtgButton(
+                            text = stringResource(R.string.restore_apps_auto, result.extractedApkEntries.size),
+                            onClick = { viewModel.openRestorePreflight(finishMode = true) },
+                            iconRes = R.drawable.ic_key,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         result.extractedApkEntries.forEach { app ->
                             val hasApks = viewModel.hasExtractedApksForPackage(app.packageName)
@@ -788,3 +821,4 @@ private fun BackupChooserDialog(
     }
 }
 
+private const val WIFI_BATCH = 5

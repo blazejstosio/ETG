@@ -28,12 +28,14 @@ import org.etg.migration.model.ExportCategory
 import org.etg.migration.model.GrapheneReadinessItem
 import org.etg.migration.model.ReadinessSeverity
 import org.etg.migration.model.SystemAuditItem
+import org.etg.migration.model.SoundRef
 import org.etg.migration.model.SystemSettingsSnapshot
 import org.etg.migration.model.IssuePhase
 import org.etg.migration.model.IssueReason
 import org.etg.migration.model.TransferIssue
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
@@ -261,7 +263,12 @@ object SettingsExporter {
         excluded: Set<String> = emptySet()
     ): List<GrapheneReadinessItem> {
         val (rawSnapshot, rawWallpaper) = collectSnapshot(context, includeWallpaperBytes = SelectionCatalog.SETTING_WALLPAPER !in excluded)
-        val snapshot = SelectionCatalog.filterSnapshot(rawSnapshot, excluded)
+        val filtered = SelectionCatalog.filterSnapshot(rawSnapshot, excluded)
+        val snapshot = filtered.copy(
+            ringtone = attachSound(context, sink, RingtoneManager.TYPE_RINGTONE, filtered.ringtone, "ringtone"),
+            notificationSound = attachSound(context, sink, RingtoneManager.TYPE_NOTIFICATION, filtered.notificationSound, "notification"),
+            alarmSound = attachSound(context, sink, RingtoneManager.TYPE_ALARM, filtered.alarmSound, "alarm")
+        )
         val wallpaperBytes = rawWallpaper.takeIf { snapshot.hasWallpaper }
         val audit = buildGrapheneReadinessAudit(context, installedApps)
 
@@ -277,11 +284,24 @@ object SettingsExporter {
         return audit
     }
 
+    private fun attachSound(context: Context, sink: ArchiveSink, type: Int, ref: SoundRef?, slot: String): SoundRef? {
+        if (ref == null || ref.silent) return ref
+        val data = SoundRefResolver.readDefault(context, type) ?: return ref
+        val path = "$SOUNDS_DIR$slot.${data.extension}"
+        return runCatching {
+            sink.writeBytes(path, ExportCategory.SYSTEM_SETTINGS, data.bytes, compress = false)
+            ref.copy(file = path, displayName = SoundRefResolver.archiveName(ref, slot, data.extension))
+        }.getOrDefault(ref)
+    }
+
+    const val SOUNDS_DIR = "settings/sounds/"
+
     fun importSettings(
         context: Context,
         snapshot: SystemSettingsSnapshot?,
         wallpaperBytes: ByteArray?,
-        onlyIds: Set<String>? = null
+        onlyIds: Set<String>? = null,
+        archiveFile: (String) -> File? = { null }
     ): Pair<CategoryImportStat, List<TransferIssue>> {
         if (snapshot == null) {
             return CategoryImportStat(ExportCategory.SYSTEM_SETTINGS, notes = "No system settings snapshot found") to emptyList()
@@ -307,7 +327,8 @@ object SettingsExporter {
         }
 
         val shizuku = PrivilegedAccess.isAvailable(context)
-        val canWrite = PermissionHelper.canWriteSystemSettings(context)
+        val canWrite = PermissionHelper.canWriteSystemSettings(context) ||
+            (shizuku && PrivilegedAccess.grantWriteSettings(context))
         val cr = context.contentResolver
         for ((key, value) in snapshot.writableSystemSettings) {
             if (!wanted(key)) continue
@@ -347,11 +368,14 @@ object SettingsExporter {
         ).filter { it.second != null && wanted(it.third) }
         for ((type, ref, id) in sounds) {
             val title = ref!!.title.ifBlank { ref.displayName }
+            val uri = SoundRefResolver.resolve(context, ref, type)
+                ?: ref.file.takeIf { it.isNotBlank() }?.let(archiveFile)
+                    ?.let { SoundRefResolver.install(context, type, ref, it)?.toString() }
             when {
-                !canWrite && !shizuku -> issue(id, title, id, IssueReason.NEEDS_WRITE_SETTINGS)
-                SoundRefResolver.applyDefault(context, type, ref) -> applied++
-
-                else -> issue(id, title, id, IssueReason.SOUND_MISSING)
+                uri == null -> issue(id, title, id, IssueReason.SOUND_MISSING, retryable = false)
+                !canWrite -> issue(id, title, id, IssueReason.NEEDS_WRITE_SETTINGS)
+                SoundRefResolver.setDefault(context, type, uri) -> applied++
+                else -> issue(id, title, id, IssueReason.REFUSED_BY_SYSTEM)
             }
         }
 
@@ -372,15 +396,19 @@ object SettingsExporter {
 
         if (snapshot.personalDictionaryWords.isNotEmpty() && onlyIds == null) {
             runCatching {
+                val known = hashSetOf<String>()
+                cr.query(UserDictionary.Words.CONTENT_URI, arrayOf(UserDictionary.Words.WORD), null, null, null)?.use { c ->
+                    while (c.moveToNext()) c.getString(0)?.let { known += it.lowercase(Locale.ROOT) }
+                }
                 for (word in snapshot.personalDictionaryWords) {
+                    if (!known.add(word.lowercase(Locale.ROOT))) continue
                     val cv = ContentValues().apply {
                         put(UserDictionary.Words.WORD, word)
                         put(UserDictionary.Words.FREQUENCY, 250)
                         put(UserDictionary.Words.APP_ID, 0)
                     }
-                    cr.insert(UserDictionary.Words.CONTENT_URI, cv)
+                    if (cr.insert(UserDictionary.Words.CONTENT_URI, cv) != null) applied++
                 }
-                applied += snapshot.personalDictionaryWords.size
             }
         }
 

@@ -144,6 +144,7 @@ fun OperationStatusScreen(
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
             OperationKind.RESTORE -> R.string.st_kind_restore
+            OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }
     )
 
@@ -276,7 +277,7 @@ fun OperationStatusScreen(
                 } else {
                     if (run.outcome != OperationOutcome.SUCCESS) {
                         EtgButton(
-                            text = stringResource(R.string.st_retry),
+                            text = stringResource(if (run.isExport) R.string.st_retry else R.string.st_finish_restore),
                             onClick = onRetry,
                             tone = EtgTone.NEUTRAL,
                             style = EtgButtonStyle.OUTLINE,
@@ -470,6 +471,10 @@ private fun MovedPanel(run: OperationRun, onOpenCategory: (ExportCategory) -> Un
                     StatusPill(text = "−${c.failed}", color = g.warningAmber)
                     Spacer(Modifier.width(6.dp))
                 }
+                if (c.pending > 0) {
+                    StatusPill(text = stringResource(R.string.st_pending, c.pending), color = g.warningAmber)
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(c.count.toString(), style = NumericStyle, color = g.textSecondary)
                 if (!run.isRunning) {
                     Spacer(Modifier.width(6.dp))
@@ -654,6 +659,17 @@ private fun FailedItemsPanel(issues: List<TransferIssue>) {
                 }
             }
         }
+        if (issues.any { it.reason == IssueReason.SOUND_MISSING }) {
+            val context = LocalContext.current
+            EtgButton(
+                text = stringResource(R.string.st_open_sound_settings),
+                onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) } },
+                iconRes = R.drawable.ic_audio,
+                style = EtgButtonStyle.TONAL,
+                tone = EtgTone.WARNING,
+                size = EtgButtonSize.SMALL
+            )
+        }
     }
 }
 
@@ -672,7 +688,8 @@ private fun fixHint(reason: IssueReason): Int = when (reason) {
     IssueReason.CORRUPTED -> R.string.fix_corrupted
     IssueReason.WRITE_FAILED -> R.string.fix_write
     IssueReason.NEEDS_SHIZUKU, IssueReason.NEEDS_WRITE_SETTINGS -> R.string.fix_shizuku
-    IssueReason.APP_NOT_INSTALLED, IssueReason.SOUND_MISSING -> R.string.fix_app_missing
+    IssueReason.APP_NOT_INSTALLED -> R.string.fix_app_missing
+    IssueReason.SOUND_MISSING -> R.string.fix_sound
     else -> R.string.fix_generic
 }
 

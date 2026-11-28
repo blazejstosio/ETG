@@ -25,7 +25,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-enum class OperationKind { EXPORT_FILE, EXPORT_USB, RESTORE }
+enum class OperationKind { EXPORT_FILE, EXPORT_USB, RESTORE, RESTORE_FINISH }
 
 enum class OperationOutcome { RUNNING, SUCCESS, PARTIAL, FAILED, CANCELLED }
 
@@ -33,7 +33,7 @@ enum class FailureCause { USB_REMOVED, NO_SPACE, NO_PERMISSION, DESTINATION_GONE
 
 data class SpeedSample(val elapsedMs: Long, val bytes: Long)
 
-data class CategoryOutcome(val category: ExportCategory, val count: Int, val failed: Int)
+data class CategoryOutcome(val category: ExportCategory, val count: Int, val failed: Int, val pending: Int = 0)
 
 data class OperationRun(
     val id: Long,
@@ -57,10 +57,12 @@ data class OperationRun(
     val entriesByCategory: Map<ExportCategory, List<ArchiveEntryMeta>> = emptyMap(),
     val mediaByPath: Map<String, MediaFileEntry> = emptyMap(),
     val restoreStats: Map<ExportCategory, CategoryImportStat> = emptyMap(),
-    val collected: Map<ExportCategory, List<String>> = emptyMap()
+    val collected: Map<ExportCategory, List<String>> = emptyMap(),
+    val pendingItems: Map<ExportCategory, List<String>> = emptyMap()
 ) {
     val isRunning: Boolean get() = outcome == OperationOutcome.RUNNING
-    val isExport: Boolean get() = kind != OperationKind.RESTORE
+    val isExport: Boolean get() = kind == OperationKind.EXPORT_FILE || kind == OperationKind.EXPORT_USB
+    val pendingTotal: Int get() = categories.sumOf { it.pending }
 
     fun durationMs(now: Long = System.currentTimeMillis()): Long =
         ((if (finishedAt > 0L) finishedAt else now) - startedAt).coerceAtLeast(0L)
@@ -214,16 +216,24 @@ object OperationCenter {
         }
     }
 
-    fun completeRestore(result: ImportResult) {
+    fun completeRestore(
+        result: ImportResult,
+        pendingItems: Map<ExportCategory, List<String>> = emptyMap(),
+        collectedExtra: Map<ExportCategory, List<String>> = emptyMap()
+    ) {
         val now = System.currentTimeMillis()
         _run.update { r ->
             if (r == null || !r.isRunning) return@update r
-            val cats = result.categoryStats.map { CategoryOutcome(it.category, it.importedCount, it.failedCount) }
+            val cats = result.categoryStats
+                .groupBy { it.category }
+                .map { (cat, list) ->
+                    CategoryOutcome(cat, list.sumOf { it.importedCount }, list.sumOf { it.failedCount }, list.sumOf { it.pendingCount })
+                }
             val issues = result.issues
-            val partial = issues.isNotEmpty() || cats.any { it.failed > 0 }
+            val partial = issues.isNotEmpty() || cats.any { it.failed > 0 || it.pending > 0 }
             val lines = buildList {
                 result.categoryStats.forEach {
-                    add(stamp(now, "✓ ${it.category}: ${it.importedCount} imported, ${it.skippedDuplicates} duplicates, ${it.failedCount} failed ${it.notes}".trim()))
+                    add(stamp(now, "✓ ${it.category}: ${it.importedCount} imported, ${it.skippedDuplicates} duplicates, ${it.failedCount} failed, ${it.pendingCount} pending ${it.notes}".trim()))
                 }
                 issues.forEach { add(stamp(now, "⚠ ${it.category ?: "-"} | ${it.itemName} | ${it.reason} ${it.reasonDetail}".trim())) }
                 add(stamp(now, "Finished restore, ${issues.size} issue(s)"))
@@ -238,8 +248,18 @@ object OperationCenter {
                 samples = compact(r.samples + SpeedSample(now - r.startedAt, r.progress.processedBytes)),
                 log = (r.log + lines).takeLast(MAX_LOG_LINES),
                 acknowledged = false,
-                restoreStats = result.categoryStats.associateBy { it.category },
-                collected = collectedStore.mapValues { (_, v) -> synchronized(v) { v.toList() } }
+                restoreStats = result.categoryStats.groupBy { it.category }.mapValues { (cat, list) ->
+                    CategoryImportStat(
+                        category = cat,
+                        importedCount = list.sumOf { it.importedCount },
+                        skippedDuplicates = list.sumOf { it.skippedDuplicates },
+                        failedCount = list.sumOf { it.failedCount },
+                        notes = list.mapNotNull { it.notes.takeIf { n -> n.isNotBlank() } }.joinToString(" · "),
+                        pendingCount = list.sumOf { it.pendingCount }
+                    )
+                },
+                collected = collectedStore.mapValues { (_, v) -> synchronized(v) { v.toList() } } + collectedExtra,
+                pendingItems = pendingItems
             )
         }
     }

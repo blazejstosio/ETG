@@ -70,7 +70,7 @@ import org.etg.migration.ui.theme.IconBadge
 import org.etg.migration.ui.theme.LocalGrapheneColors
 import org.etg.migration.ui.theme.StatusPill
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -426,13 +426,14 @@ fun PreflightSheet(
 }
 
 @Composable
-private fun PrivilegedRow(
+internal fun PrivilegedRow(
     state: EtgUiState,
     viewModel: EtgViewModel,
     privOk: Boolean,
     rootOk: Boolean,
     shizukuOk: Boolean,
-    context: Context
+    context: Context,
+    descRes: Int = R.string.pf_priv_desc
 ) {
     val g = LocalGrapheneColors.current
     val rootName = state.rootManagerLabel ?: "root"
@@ -451,7 +452,7 @@ private fun PrivilegedRow(
         desc = desc
     ) {
         if (!privOk) {
-            Text(stringResource(R.string.pf_priv_desc), style = MaterialTheme.typography.bodySmall, color = g.textTertiary)
+            Text(stringResource(descRes), style = MaterialTheme.typography.bodySmall, color = g.textTertiary)
             if (state.privilegedBusy) EtgProgressBar(fraction = null)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 when (state.shizukuStatus) {
@@ -498,7 +499,7 @@ private fun PrivilegedRow(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text.uppercase(),
         style = MaterialTheme.typography.labelSmall,
@@ -508,7 +509,7 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun CheckRow(
+internal fun CheckRow(
     @DrawableRes iconRes: Int,
     ok: Boolean?,
     title: String,

@@ -30,6 +30,8 @@ import org.etg.migration.data.PermissionHelper
 import org.etg.migration.data.archive.ArchiveSource
 import org.etg.migration.data.archive.BackupCandidate
 import org.etg.migration.data.archive.BackupLocator
+import org.etg.migration.data.archive.RestoreFinisher
+import org.etg.migration.model.CategoryImportStat
 import org.etg.migration.data.archive.EtgArchiveReader
 import org.etg.migration.data.archive.ExportOrchestrator
 import org.etg.migration.data.archive.UsbFolderArchiveSink
@@ -203,7 +205,9 @@ data class EtgUiState(
     val privilegedBusy: Boolean = false,
     val showPreflight: Boolean = false,
     val movedDetail: MovedDetail? = null,
-    val importCandidates: ImportCandidates? = null
+    val importCandidates: ImportCandidates? = null,
+    val showRestorePreflight: Boolean = false,
+    val restoreFinishMode: Boolean = false
 )
 
 data class ImportCandidates(
@@ -239,6 +243,8 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var lastNotifyAt = 0L
     private var autoPrivilegedAsked = false
+    @Volatile
+    private var inForeground = false
     private val removeShizukuObserver: () -> Unit
 
     init {
@@ -330,8 +336,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onResumeRefresh() {
+        inForeground = true
         refreshSystemCapabilities()
         refreshShizukuStatus()
+        maybeAutoRequestPrivileged()
         val sig = buildPermissionSignature()
         if (sig != lastPermissionSignature || _uiState.value.scanInfos.isEmpty()) {
             refreshAllScans()
@@ -701,8 +709,12 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onPauseHook() {
+        inForeground = false
+    }
+
     private fun maybeAutoRequestPrivileged() {
-        if (autoPrivilegedAsked) return
+        if (autoPrivilegedAsked || !inForeground) return
         when (ShizukuBridge.status(appContext)) {
             ShizukuBridge.Status.READY -> {
                 autoPrivilegedAsked = true
@@ -710,7 +722,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
             }
             ShizukuBridge.Status.NO_PERMISSION -> {
                 autoPrivilegedAsked = true
-                if (!prefs.getBoolean("shizuku_auto_denied", false)) requestShizukuAccess(auto = true)
+                if (!ShizukuBridge.userDeniedForever()) requestShizukuAccess(auto = true)
                 return
             }
             else -> Unit
@@ -730,7 +742,6 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         when (ShizukuBridge.status(appContext)) {
             ShizukuBridge.Status.NO_PERMISSION -> ShizukuBridge.requestPermission { granted ->
                 viewModelScope.launch {
-                    prefs.edit().putBoolean("shizuku_auto_denied", !granted).apply()
                     refreshShizukuStatus()
                     if (granted) {
                         refreshAllScans()
@@ -765,7 +776,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun requestPrivilegedIfAllowed() {
         when {
             ShizukuBridge.status(appContext) == ShizukuBridge.Status.NO_PERMISSION &&
-                !prefs.getBoolean("shizuku_auto_denied", false) -> requestShizukuAccess(auto = true)
+                !ShizukuBridge.userDeniedForever() -> requestShizukuAccess(auto = true)
             RootBridge.status(appContext) == RootBridge.Status.NOT_GRANTED &&
                 ShizukuBridge.status(appContext) != ShizukuBridge.Status.READY &&
                 !prefs.getBoolean("root_auto_denied", false) -> requestRootAccess(auto = true)
@@ -839,8 +850,9 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun retryFromReport() {
         val run = OperationCenter.run.value ?: return
         OperationCenter.hideStatus()
-        if (run.kind == OperationKind.RESTORE) {
+        if (run.kind == OperationKind.RESTORE || run.kind == OperationKind.RESTORE_FINISH) {
             selectTab(EtgTab.IMPORT)
+            openRestorePreflight(finishMode = true)
             return
         }
         if (run.outcome == OperationOutcome.PARTIAL) {
@@ -1592,7 +1604,187 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openRestorePreflight(finishMode: Boolean = false) {
+        refreshSystemCapabilities()
+        refreshShizukuStatus()
+        refreshRootStatus()
+        _uiState.update { it.copy(showRestorePreflight = true, restoreFinishMode = finishMode) }
+    }
+
+    fun closeRestorePreflight() {
+        _uiState.update { it.copy(showRestorePreflight = false) }
+    }
+
+    fun deselectImportCategories(categories: Collection<ExportCategory>) {
+        _uiState.update { it.copy(importSelectedCategories = it.importSelectedCategories - categories.toSet()) }
+    }
+
+    private data class FinishOutcome(
+        val result: ImportResult,
+        val pending: Map<ExportCategory, List<String>>,
+        val collected: Map<ExportCategory, List<String>>
+    )
+
+    private fun isAppInstalled(packageName: String): Boolean =
+        runCatching { appContext.packageManager.getPackageInfo(packageName, 0) }.isSuccess
+
+    private fun installableApps(result: ImportResult): List<AppPackageEntry> =
+        result.extractedApkEntries.filter {
+            !isAppInstalled(it.packageName) && EtgArchiveReader.resolveExtractedApkFiles(appContext, it.packageName).isNotEmpty()
+        }
+
+    private fun completeWifiAndApps(result: ImportResult): FinishOutcome {
+        val stats = result.categoryStats.toMutableList()
+        val issues = result.issues.toMutableList()
+        val pending = mutableMapOf<ExportCategory, List<String>>()
+        val collected = mutableMapOf<ExportCategory, List<String>>()
+        val privileged = PrivilegedAccess.isAvailable(appContext)
+        var wifiLeft = result.wifiNetworksToSave
+        val alreadyInstalled = result.extractedApkEntries.filter { isAppInstalled(it.packageName) }.map { it.packageName }.toSet()
+        var appsLeft = result.extractedApkEntries.filter { it.packageName !in alreadyInstalled }
+
+        val wifiIdx = stats.indexOfFirst { it.category == ExportCategory.WIFI_NETWORKS && it.pendingCount > 0 }
+        if (wifiIdx >= 0 && result.wifiNetworksToSave.isNotEmpty()) {
+            if (privileged) {
+                OperationCenter.log("Saving ${result.wifiNetworksToSave.size} Wi-Fi networks via ${PrivilegedAccess.via(appContext)}")
+                val out = RestoreFinisher.saveWifi(appContext, result.wifiNetworksToSave) { d, t, l ->
+                    updateOperationProgress(OperationProgress(OperationPhase.IMPORTING, ExportCategory.WIFI_NETWORKS, l, d, t))
+                }
+                stats[wifiIdx] = stats[wifiIdx].copy(importedCount = out.saved.size, failedCount = out.failed.size, pendingCount = 0, notes = "")
+                collected[ExportCategory.WIFI_NETWORKS] = out.saved.map { it.ssid }
+                out.failed.forEach { (net, why) ->
+                    issues += TransferIssue(
+                        phase = IssuePhase.IMPORT,
+                        category = ExportCategory.WIFI_NETWORKS,
+                        itemName = net.ssid,
+                        reason = if (why == "no password in backup") IssueReason.NOT_FOUND else IssueReason.REFUSED_BY_SYSTEM,
+                        reasonDetail = why,
+                        retryable = false
+                    )
+                }
+                wifiLeft = out.failed.map { it.first }
+            } else {
+                pending[ExportCategory.WIFI_NETWORKS] = RestoreFinisher.uniqueNetworks(result.wifiNetworksToSave).map { it.ssid }
+            }
+        }
+
+        val appsIdx = stats.indexOfFirst { it.category == ExportCategory.APPS_AND_APKS && it.pendingCount > 0 }
+        val toInstall = installableApps(result)
+        if (appsIdx >= 0) {
+            stats[appsIdx] = stats[appsIdx].copy(skippedDuplicates = alreadyInstalled.size, pendingCount = toInstall.size)
+        }
+        if (appsIdx >= 0 && toInstall.isNotEmpty()) {
+            if (privileged) {
+                OperationCenter.log("Installing ${toInstall.size} apps via ${PrivilegedAccess.via(appContext)}")
+                val out = RestoreFinisher.installApps(
+                    appContext,
+                    toInstall,
+                    { pkg -> EtgArchiveReader.resolveExtractedApkFiles(appContext, pkg) }
+                ) { d, t, l ->
+                    updateOperationProgress(OperationProgress(OperationPhase.IMPORTING, ExportCategory.APPS_AND_APKS, l, d, t))
+                }
+                stats[appsIdx] = stats[appsIdx].copy(importedCount = out.installed.size, failedCount = out.failed.size, pendingCount = 0, notes = "")
+                collected[ExportCategory.APPS_AND_APKS] = out.installed.map { it.label.ifBlank { it.packageName } }
+                out.failed.forEach { (app, why) ->
+                    issues += TransferIssue(
+                        phase = IssuePhase.IMPORT,
+                        category = ExportCategory.APPS_AND_APKS,
+                        itemName = app.label.ifBlank { app.packageName },
+                        detail = app.packageName,
+                        reason = IssueReason.REFUSED_BY_SYSTEM,
+                        reasonDetail = why,
+                        retryable = false
+                    )
+                }
+                val installedPkgs = out.installed.map { it.packageName }.toSet()
+                appsLeft = appsLeft.filter { it.packageName !in installedPkgs }
+            } else {
+                pending[ExportCategory.APPS_AND_APKS] = toInstall.map { it.label.ifBlank { it.packageName } }
+            }
+        }
+
+        return FinishOutcome(
+            result.copy(categoryStats = stats, issues = issues, wifiNetworksToSave = wifiLeft, extractedApkEntries = appsLeft),
+            pending,
+            collected
+        )
+    }
+
+    fun finishPendingRestore() {
+        val state = _uiState.value
+        val previous = state.importResult ?: return
+        val preview = state.importPreview
+        val prevRun = OperationCenter.run.value
+        val prevIssues = prevRun?.issues ?: previous.issues
+        val retryTargets = prevIssues.filter {
+            it.retryable && it.category != ExportCategory.WIFI_NETWORKS && it.category != ExportCategory.APPS_AND_APKS
+        }
+        val keptIssues = prevIssues.filter {
+            !it.retryable && it.category != ExportCategory.WIFI_NETWORKS && it.category != ExportCategory.APPS_AND_APKS
+        }
+        val wifiPending = RestoreFinisher.uniqueNetworks(previous.wifiNetworksToSave).size
+        val appsPending = installableApps(previous).size
+
+        operationCancelled.set(false)
+        activeJob?.cancel()
+        _uiState.update { it.copy(showRestorePreflight = false, movedDetail = null, issueSession = null) }
+        OperationCenter.start(
+            OperationKind.RESTORE_FINISH,
+            preview?.sourceLabel ?: "",
+            listOf(
+                "Retry items: ${retryTargets.size}, Wi-Fi pending: $wifiPending, apps pending: $appsPending",
+                "Privileged: ${PrivilegedAccess.via(appContext)}, write settings: ${PermissionHelper.canWriteSystemSettings(appContext)}"
+            )
+        )
+        CrashReporter.markOperationStarted(appContext)
+        EtgNotifications.cancelResult(appContext)
+        lastNotifyAt = 0L
+        _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.IMPORTING)) }
+        TransferForegroundService.startForRun(appContext)
+        OperationCenter.showStatus()
+        activeJob = OperationCenter.scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    val stats = mutableListOf<CategoryImportStat>()
+                    val issues = keptIssues.toMutableList()
+                    if (retryTargets.isNotEmpty()) {
+                        updateOperationProgress(OperationProgress(OperationPhase.IMPORTING, ExportCategory.SYSTEM_SETTINGS, "", 0, retryTargets.size))
+                        val stillFailing = runCatching { retryImportIssues(retryTargets) }.getOrElse { t ->
+                            val (reason, detail) = IssueLog.reasonOf(t)
+                            retryTargets.associate { it.id to it.copy(reason = reason, reasonDetail = detail, attempts = it.attempts + 1) }
+                        }
+                        retryTargets.groupBy { it.category }.forEach { (cat, list) ->
+                            if (cat != null) {
+                                val failed = list.count { it.id in stillFailing }
+                                stats += CategoryImportStat(cat, importedCount = list.size - failed, failedCount = failed)
+                            }
+                        }
+                        issues += retryTargets.mapNotNull { stillFailing[it.id] }
+                    }
+                    if (wifiPending > 0) {
+                        stats += CategoryImportStat(ExportCategory.WIFI_NETWORKS, pendingCount = wifiPending)
+                    }
+                    if (appsPending > 0) {
+                        stats += CategoryImportStat(ExportCategory.APPS_AND_APKS, pendingCount = appsPending)
+                    }
+                    completeWifiAndApps(
+                        previous.copy(categoryStats = stats, issues = issues, completedAtIso = java.time.Instant.now().toString())
+                    )
+                }
+                OperationCenter.completeRestore(outcome.result, outcome.pending, outcome.collected)
+                _uiState.update {
+                    it.copy(importResult = outcome.result, progress = OperationProgress(phase = OperationPhase.COMPLETED))
+                }
+            } catch (t: Throwable) {
+                finishWithError(t, OperationKind.RESTORE_FINISH)
+            } finally {
+                finishTracked()
+            }
+        }
+    }
+
     fun runRestore() {
+        _uiState.update { it.copy(showRestorePreflight = false) }
         val state = _uiState.value
         val source = state.importSource ?: return
         val preview = state.importPreview ?: return
@@ -1616,9 +1808,9 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         OperationCenter.showStatus()
         activeJob = OperationCenter.scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     val pw = if (preview.isEncrypted) state.importPassword else null
-                    EtgArchiveReader.restore(
+                    val raw = EtgArchiveReader.restore(
                         context = appContext,
                         source = source,
                         preview = preview,
@@ -1626,14 +1818,13 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                         selectedCategories = state.importSelectedCategories,
                         onProgress = ::updateOperationProgress
                     )
+                    completeWifiAndApps(raw)
                 }
-                OperationCenter.completeRestore(result)
+                OperationCenter.completeRestore(outcome.result, outcome.pending, outcome.collected)
                 _uiState.update {
                     it.copy(
-                        importResult = result,
-                        progress = OperationProgress(phase = OperationPhase.COMPLETED),
-                        issueSession = result.issues.takeIf { list -> list.isNotEmpty() }
-                            ?.let { list -> IssueSession(IssuePhase.IMPORT, list, list) }
+                        importResult = outcome.result,
+                        progress = OperationProgress(phase = OperationPhase.COMPLETED)
                     )
                 }
             } catch (t: Throwable) {

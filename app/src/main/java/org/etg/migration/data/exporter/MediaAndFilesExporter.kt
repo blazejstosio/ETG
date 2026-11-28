@@ -735,11 +735,21 @@ object MediaAndFilesExporter {
         return exported
     }
 
+    enum class RestoreResult {
+        WRITTEN,
+        SKIPPED,
+        FAILED,
+        CORRUPTED;
+
+        val ok get() = this == WRITTEN || this == SKIPPED
+    }
+
     fun restoreMediaOrFileEntry(
         context: Context,
         entry: MediaFileEntry,
-        inputStream: InputStream
-    ): Boolean {
+        inputStream: InputStream,
+        verify: () -> Boolean = { true }
+    ): RestoreResult {
         val hasAllFiles = PermissionHelper.hasAllFilesAccess(context)
         return when (entry.category) {
             ExportCategory.PHOTOS_VIDEOS -> restoreViaMediaStore(
@@ -747,14 +757,16 @@ object MediaAndFilesExporter {
                 entry = entry,
                 inputStream = inputStream,
                 isVideo = entry.mimeType.startsWith("video/") || entry.archivePath.contains("/videos/"),
-                isAudio = false
+                isAudio = false,
+                verify = verify
             )
             ExportCategory.AUDIO_RINGTONES -> restoreViaMediaStore(
                 context = context,
                 entry = entry,
                 inputStream = inputStream,
                 isVideo = false,
-                isAudio = true
+                isAudio = true,
+                verify = verify
             )
             ExportCategory.DOCUMENTS_DOWNLOADS,
             ExportCategory.VAULT_KEYS_2FA,
@@ -762,19 +774,23 @@ object MediaAndFilesExporter {
                 context = context,
                 entry = entry,
                 inputStream = inputStream,
-                hasAllFiles = hasAllFiles
+                hasAllFiles = hasAllFiles,
+                verify = verify
             )
-            else -> false
+            else -> RestoreResult.FAILED
         }
     }
+
+    private class CorruptedEntry : Exception()
 
     private fun restoreViaMediaStore(
         context: Context,
         entry: MediaFileEntry,
         inputStream: InputStream,
         isVideo: Boolean,
-        isAudio: Boolean
-    ): Boolean {
+        isAudio: Boolean,
+        verify: () -> Boolean
+    ): RestoreResult {
         val cr = context.contentResolver
         val collection = when {
             isVideo -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -799,7 +815,7 @@ object MediaAndFilesExporter {
                     null
                 )?.use { it.count > 0 } ?: false
             }.getOrDefault(false)
-            if (dupCheck) return true
+            if (dupCheck) return RestoreResult.SKIPPED
         }
 
         val values = ContentValues().apply {
@@ -821,19 +837,20 @@ object MediaAndFilesExporter {
             }
         }
 
-        val uri = cr.insert(collection, values) ?: return false
+        val uri = cr.insert(collection, values) ?: return RestoreResult.FAILED
         return runCatching {
             cr.openOutputStream(uri)?.use { out ->
                 inputStream.copyTo(out, 64 * 1024)
             } ?: throw IllegalStateException("Cannot open output stream")
+            if (!verify()) throw CorruptedEntry()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val doneValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 cr.update(uri, doneValues, null, null)
             }
-            true
+            RestoreResult.WRITTEN
         }.getOrElse {
             runCatching { cr.delete(uri, null, null) }
-            false
+            if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
         }
     }
 
@@ -841,8 +858,9 @@ object MediaAndFilesExporter {
         context: Context,
         entry: MediaFileEntry,
         inputStream: InputStream,
-        hasAllFiles: Boolean
-    ): Boolean {
+        hasAllFiles: Boolean,
+        verify: () -> Boolean
+    ): RestoreResult {
         val relDir = entry.relativePath.trim('/')
         if (hasAllFiles) {
             val root = Environment.getExternalStorageDirectory()
@@ -850,12 +868,19 @@ object MediaAndFilesExporter {
             if (!targetDir.exists()) targetDir.mkdirs()
             val outFile = File(targetDir, entry.fileName)
             if (outFile.exists() && outFile.length() == entry.sizeBytes && entry.sizeBytes > 0L) {
-                return true
+                return RestoreResult.SKIPPED
             }
+            val partFile = File(targetDir, ".${entry.fileName}.etgpart")
             return runCatching {
-                outFile.outputStream().use { out -> inputStream.copyTo(out, 64 * 1024) }
-                true
-            }.getOrDefault(false)
+                partFile.outputStream().use { out -> inputStream.copyTo(out, 64 * 1024) }
+                if (!verify()) throw CorruptedEntry()
+                if (outFile.exists()) outFile.delete()
+                check(partFile.renameTo(outFile)) { "rename failed" }
+                RestoreResult.WRITTEN
+            }.getOrElse {
+                partFile.delete()
+                if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -873,19 +898,20 @@ object MediaAndFilesExporter {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = cr.insert(collection, values) ?: return false
+            val uri = cr.insert(collection, values) ?: return RestoreResult.FAILED
             return runCatching {
                 cr.openOutputStream(uri)?.use { out -> inputStream.copyTo(out, 64 * 1024) }
                     ?: throw IllegalStateException("Cannot open download output stream")
+                if (!verify()) throw CorruptedEntry()
                 val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 cr.update(uri, done, null, null)
-                true
+                RestoreResult.WRITTEN
             }.getOrElse {
                 runCatching { cr.delete(uri, null, null) }
-                false
+                if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
             }
         }
-        return false
+        return RestoreResult.FAILED
     }
 
     private fun countDirFiles(dir: File): Pair<Int, Long> {

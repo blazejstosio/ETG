@@ -31,6 +31,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
@@ -256,6 +257,8 @@ object EtgArchiveReader {
         }
 
         var photosSuccess = 0
+        val skippedByCategory = mutableMapOf<ExportCategory, Int>()
+        fun skippedOf(category: ExportCategory) = skippedByCategory[category] ?: 0
         var photosFail = 0
         var audioSuccess = 0
         var audioFail = 0
@@ -295,7 +298,8 @@ object EtgArchiveReader {
                         cleanPath == MessagesAndCallsExporter.BLOCKED_NUMBERS_PATH ||
                         cleanPath == "calls/call_log.json" ||
                         cleanPath == "settings/system_settings.json" ||
-                        cleanPath == "settings/wallpaper.png" -> {
+                        cleanPath == "settings/wallpaper.png" ||
+                        (cleanPath.startsWith(SettingsExporter.SOUNDS_DIR) && !cleanPath.contains("..")) -> {
                         val outFile = File(tempMetaDir, cleanPath)
                         outFile.parentFile?.mkdirs()
                         val actualSha = outFile.outputStream().use { copyWithSha256(rawStream, it) }
@@ -326,7 +330,7 @@ object EtgArchiveReader {
 
                     mediaByArchivePath.containsKey(cleanPath) -> {
                         val mediaEntry = mediaByArchivePath.getValue(cleanPath)
-                        val ok = if (mediaEntry.category == ExportCategory.CHAT_BACKUPS && SinusChatBridge.isBackup(mediaEntry.fileName)) {
+                        val result = if (mediaEntry.category == ExportCategory.CHAT_BACKUPS && SinusChatBridge.isBackup(mediaEntry.fileName)) {
                             val kept = SinusChatBridge.handoffFile(context, mediaEntry.fileName)
                             val sha = kept.outputStream().use { copyWithSha256(rawStream, it) }
                             val expSha = expectedShaByPath[cleanPath]
@@ -338,9 +342,21 @@ object EtgArchiveReader {
                             }
                             kept.inputStream().use { MediaAndFilesExporter.restoreMediaOrFileEntry(context, mediaEntry, it) }
                         } else {
-                            MediaAndFilesExporter.restoreMediaOrFileEntry(context, mediaEntry, rawStream)
+                            val expSha = expectedShaByPath[cleanPath]?.takeIf { it.isNotBlank() }
+                            val md = expSha?.let { MessageDigest.getInstance("SHA-256") }
+                            val input = if (md != null) DigestInputStream(rawStream, md) else rawStream
+                            MediaAndFilesExporter.restoreMediaOrFileEntry(context, mediaEntry, input) {
+                                md == null || Sha256Helper.toHex(md.digest()).equals(expSha, ignoreCase = true)
+                            }
                         }
-                        if (!ok) {
+                        val ok = result.ok
+                        if (result == MediaAndFilesExporter.RestoreResult.SKIPPED) {
+                            skippedByCategory.merge(mediaEntry.category, 1, Int::plus)
+                        }
+                        if (result == MediaAndFilesExporter.RestoreResult.CORRUPTED) {
+                            hashMismatches++
+                            issue(mediaEntry.category, mediaEntry.fileName, mediaEntry.relativePath, IssueReason.CORRUPTED, "SHA-256", cleanPath)
+                        } else if (!ok) {
                             issue(
                                 mediaEntry.category, mediaEntry.fileName, mediaEntry.relativePath,
                                 IssueReason.WRITE_FAILED, path = cleanPath
@@ -415,19 +431,19 @@ object EtgArchiveReader {
             }
 
             if (ExportCategory.PHOTOS_VIDEOS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.PHOTOS_VIDEOS, photosSuccess, failedCount = photosFail)
+                stats += CategoryImportStat(ExportCategory.PHOTOS_VIDEOS, photosSuccess - skippedOf(ExportCategory.PHOTOS_VIDEOS), skippedOf(ExportCategory.PHOTOS_VIDEOS), photosFail)
             }
             if (ExportCategory.AUDIO_RINGTONES in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.AUDIO_RINGTONES, audioSuccess, failedCount = audioFail)
+                stats += CategoryImportStat(ExportCategory.AUDIO_RINGTONES, audioSuccess - skippedOf(ExportCategory.AUDIO_RINGTONES), skippedOf(ExportCategory.AUDIO_RINGTONES), audioFail)
             }
             if (ExportCategory.DOCUMENTS_DOWNLOADS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.DOCUMENTS_DOWNLOADS, docsSuccess, failedCount = docsFail)
+                stats += CategoryImportStat(ExportCategory.DOCUMENTS_DOWNLOADS, docsSuccess - skippedOf(ExportCategory.DOCUMENTS_DOWNLOADS), skippedOf(ExportCategory.DOCUMENTS_DOWNLOADS), docsFail)
             }
             if (ExportCategory.VAULT_KEYS_2FA in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.VAULT_KEYS_2FA, vaultSuccess, failedCount = vaultFail)
+                stats += CategoryImportStat(ExportCategory.VAULT_KEYS_2FA, vaultSuccess - skippedOf(ExportCategory.VAULT_KEYS_2FA), skippedOf(ExportCategory.VAULT_KEYS_2FA), vaultFail)
             }
             if (ExportCategory.CHAT_BACKUPS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.CHAT_BACKUPS, chatsSuccess, failedCount = chatsFail)
+                stats += CategoryImportStat(ExportCategory.CHAT_BACKUPS, chatsSuccess - skippedOf(ExportCategory.CHAT_BACKUPS), skippedOf(ExportCategory.CHAT_BACKUPS), chatsFail)
             }
 
             if (ExportCategory.CONTACTS in selectedCategories && (wanted("contacts/contacts.json") || wanted("contacts/contacts.vcf"))) {
@@ -479,7 +495,9 @@ object EtgArchiveReader {
                     runCatching { EtgJson.decodeFromString<SystemSettingsSnapshot>(snapFile.readText()) }.getOrNull()
                 } else preview.settingsSnapshot
                 val wallBytes = File(tempMetaDir, "settings/wallpaper.png").takeIf { it.exists() }?.readBytes()
-                val (settingsStat, settingIssues) = SettingsExporter.importSettings(context, snap, wallBytes)
+                val (settingsStat, settingIssues) = SettingsExporter.importSettings(context, snap, wallBytes) { path ->
+                    File(tempMetaDir, path).takeIf { path.startsWith(SettingsExporter.SOUNDS_DIR) && !path.contains("..") && it.isFile }
+                }
                 stats += settingsStat
                 issues += settingIssues
             }
@@ -506,8 +524,9 @@ object EtgArchiveReader {
             val wifiToSave = if (ExportCategory.WIFI_NETWORKS in selectedCategories) {
                 stats += CategoryImportStat(
                     ExportCategory.WIFI_NETWORKS,
-                    importedCount = preview.wifiNetworks.size,
-                    notes = "Use 1-tap system dialog below to save networks"
+                    importedCount = 0,
+                    pendingCount = RestoreFinisher.uniqueNetworks(preview.wifiNetworks).size,
+                    notes = "Networks still need to be saved on this phone"
                 )
                 preview.wifiNetworks
             } else emptyList()
@@ -519,10 +538,11 @@ object EtgArchiveReader {
                 }
                 stats += CategoryImportStat(
                     ExportCategory.APPS_AND_APKS,
-                    importedCount = extractedApkDirs.size,
+                    importedCount = 0,
+                    pendingCount = extractedApkDirs.size,
                     notes = if (extractedApkDirs.isNotEmpty()) {
-                        "${extractedApkDirs.size} APK bundles ready to install below"
-                    } else "${preview.apps.size} app entries inspected"
+                        "${extractedApkDirs.size} apps ready to install"
+                    } else "${preview.apps.size} apps listed (no APK files in backup)"
                 )
                 withExtracted
             } else emptyList()

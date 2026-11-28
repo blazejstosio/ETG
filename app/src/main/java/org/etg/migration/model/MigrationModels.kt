@@ -126,7 +126,8 @@ data class SystemAuditItem(
 data class SoundRef(
     val title: String = "",
     val displayName: String = "",
-    val silent: Boolean = false
+    val silent: Boolean = false,
+    val file: String = ""
 )
 
 @Serializable
@@ -452,7 +453,8 @@ data class CategoryImportStat(
     val importedCount: Int = 0,
     val skippedDuplicates: Int = 0,
     val failedCount: Int = 0,
-    val notes: String = ""
+    val notes: String = "",
+    val pendingCount: Int = 0
 )
 
 @Serializable
