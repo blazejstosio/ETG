@@ -339,6 +339,8 @@
     <string name="issue_r_write_settings">Needs the “Modify system settings” permission (or Shizuku).</string>
     <string name="issue_r_sound">This sound is not on this phone – it was built into the old phone\'s system and the backup does not contain its file.</string>
     <string name="st_open_sound_settings">Open sound settings</string>
+    <string name="egg_android_on">Android mode on</string>
+    <string name="egg_android_off">Back to Graphene</string>
     <string name="fix_sound">Pick a sound in Settings → Sound &amp; vibration, or make a new backup on the old phone – this version of ETG saves sound files in the backup.</string>
     <string name="issue_r_refused">The system refused this change.</string>
     <string name="issue_r_partial">Some items could not be saved. Already restored ones will not be duplicated.</string>

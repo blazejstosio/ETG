@@ -118,10 +118,65 @@ private val GrapheneLightColors = GrapheneColors(
     onError = Color(0xFFFFFFFF)
 )
 
+private val AndroidDarkColors = GrapheneColors(
+    isDark = true,
+    background = Color(0xFF0F1511),
+    backgroundGlow = Color(0x00000000),
+    surface = Color(0xFF172019),
+    surfaceContainer = Color(0xFF1C261F),
+    surfaceHigh = Color(0xFF29362D),
+    border = Color(0xFF243028),
+    borderStrong = Color(0xFF3A4A3F),
+    textPrimary = Color(0xDEFFFFFF),
+    textSecondary = Color(0x99FFFFFF),
+    textTertiary = Color(0x73FFFFFF),
+    accentCyan = Color(0xFF7FE0A3),
+    accentStrong = Color(0xFF3DDC84),
+    accentContainer = Color(0xFF244A33),
+    onAccent = Color(0xFF002110),
+    verifiedEmerald = Color(0xFFB4E6A6),
+    emeraldStrong = Color(0xFFB4E6A6),
+    onEmerald = Color(0xFF000000),
+    warningAmber = Color(0xFFFCBD00),
+    onWarning = Color(0xFF000000),
+    errorRed = Color(0xFFCF6679),
+    onError = Color(0xFF000000)
+)
+
+private val AndroidLightColors = GrapheneColors(
+    isDark = false,
+    background = Color(0xFFF4FAF5),
+    backgroundGlow = Color(0x00000000),
+    surface = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFE8F3EA),
+    surfaceHigh = Color(0xFFDAEBDE),
+    border = Color(0xFFD2E3D6),
+    borderStrong = Color(0xFFB5CBBB),
+    textPrimary = Color(0xDE000000),
+    textSecondary = Color(0x99000000),
+    textTertiary = Color(0x73000000),
+    accentCyan = Color(0xFF1E8C4E),
+    accentStrong = Color(0xFF136B3A),
+    accentContainer = Color(0xFFCBEED6),
+    onAccent = Color(0xFFFFFFFF),
+    verifiedEmerald = Color(0xFF4C7A1F),
+    emeraldStrong = Color(0xFF4C7A1F),
+    onEmerald = Color(0xFFFFFFFF),
+    warningAmber = Color(0xFF8A4B00),
+    onWarning = Color(0xFFFFFFFF),
+    errorRed = Color(0xFFB00020),
+    onError = Color(0xFFFFFFFF)
+)
+
 val GrapheneMenuBar = Color(0xFF212121)
 val GrapheneMenuBarActive = Color(0xFF64B5F6)
+val AndroidMenuBar = Color(0xFF16221A)
+val AndroidMenuBarActive = Color(0xFF7FE0A3)
+val AndroidGreen = Color(0xFF34A853)
+val AndroidEyes = Color(0xFF202124)
 
 val LocalGrapheneColors = staticCompositionLocalOf { GrapheneDarkColors }
+val LocalAndroidMode = staticCompositionLocalOf { false }
 
 object EtgDimens {
     val screenGutter = 20.dp
@@ -248,6 +303,7 @@ private val EtgShapes = Shapes(
 fun EtgTheme(
     themePreference: EtgThemePreference,
     languagePreference: EtgLanguagePreference,
+    androidMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -256,7 +312,12 @@ fun EtgTheme(
         EtgThemePreference.LIGHT -> false
         EtgThemePreference.SYSTEM -> systemDark
     }
-    val gColors = if (useDark) GrapheneDarkColors else GrapheneLightColors
+    val gColors = when {
+        androidMode && useDark -> AndroidDarkColors
+        androidMode -> AndroidLightColors
+        useDark -> GrapheneDarkColors
+        else -> GrapheneLightColors
+    }
 
     val materialScheme = if (useDark) {
         darkColorScheme(
@@ -333,6 +394,7 @@ fun EtgTheme(
 
     CompositionLocalProvider(
         LocalGrapheneColors provides gColors,
+        LocalAndroidMode provides androidMode,
         LocalConfiguration provides localizedContext.resources.configuration,
         LocalResources provides localizedContext.resources
     ) {

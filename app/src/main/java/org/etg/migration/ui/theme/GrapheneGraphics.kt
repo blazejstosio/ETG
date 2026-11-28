@@ -45,6 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -121,6 +126,10 @@ fun GrapheneLogoMark(
     iconSize: Dp = 28.dp,
     color: Color = LocalGrapheneColors.current.textPrimary
 ) {
+    if (LocalAndroidMode.current) {
+        AndroidHeadMark(modifier = modifier, iconSize = iconSize, color = color, eyeColor = null)
+        return
+    }
     Canvas(modifier = modifier.size(iconSize)) {
         val cx = size.width / 2f
         val cy = size.height / 2f
@@ -140,6 +149,52 @@ fun GrapheneLogoMark(
             drawLine(color, p, outer, strokeWidth = bond)
         }
         vertices.forEach { (p, _) -> drawCircle(color, radius = atom, center = p) }
+    }
+}
+
+@Composable
+fun AndroidHeadMark(
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 28.dp,
+    color: Color = AndroidGreen,
+    eyeColor: Color? = AndroidEyes
+) {
+    val layered = if (eyeColor == null) {
+        modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    } else modifier
+    Canvas(modifier = layered.size(iconSize)) {
+        val w = size.minDimension * 0.96f
+        val left = (size.width - w) / 2f
+        val top = (size.height - w * 0.58f) / 2f
+        fun x(f: Float) = left + w * f
+        fun y(f: Float) = top + w * f
+        val stroke = w * 0.086f
+        drawLine(color, Offset(x(0.187f), y(0.043f)), Offset(x(0.285f), y(0.21f)), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(x(0.813f), y(0.043f)), Offset(x(0.715f), y(0.21f)), strokeWidth = stroke, cap = StrokeCap.Round)
+        val domeTop = 0.133f
+        val domeHeight = w * (0.58f - domeTop)
+        drawArc(
+            color = color,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(x(0f), y(domeTop)),
+            size = Size(w, domeHeight * 2f)
+        )
+        val eyeW = w * 0.088f
+        val eyeH = w * 0.108f
+        val blend = if (eyeColor == null) BlendMode.Clear else BlendMode.SrcOver
+        listOf(0.269f to 28f, 0.731f to -28f).forEach { (cx, deg) ->
+            val c = Offset(x(cx), y(0.398f))
+            rotate(deg, pivot = c) {
+                drawOval(
+                    color = eyeColor ?: Color.Black,
+                    topLeft = Offset(c.x - eyeW / 2f, c.y - eyeH / 2f),
+                    size = Size(eyeW, eyeH),
+                    blendMode = blend
+                )
+            }
+        }
     }
 }
 

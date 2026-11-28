@@ -150,6 +150,7 @@ data class EtgUiState(
     val selectedTab: EtgTab = EtgTab.EXPORT,
     val themePref: EtgThemePreference = EtgThemePreference.DARK,
     val langPref: EtgLanguagePreference = EtgLanguagePreference.SYSTEM,
+    val androidMode: Boolean = false,
     val isScanning: Boolean = false,
     val scanInfos: Map<ExportCategory, CategoryScanInfo> = emptyMap(),
     val chatApps: List<ChatAppInfo> = emptyList(),
@@ -286,6 +287,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         return EtgUiState(
             themePref = runCatching { EtgThemePreference.valueOf(themeStr!!) }.getOrDefault(EtgThemePreference.DARK),
             langPref = runCatching { EtgLanguagePreference.valueOf(langStr!!) }.getOrDefault(EtgLanguagePreference.SYSTEM),
+            androidMode = prefs.getBoolean("android_mode", false),
             transferPort = port,
             receivePort = port.toString(),
             checklistCompletedIds = checklist.toSet()
@@ -305,6 +307,13 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemePref(pref: EtgThemePreference) {
         prefs.edit().putString("theme_pref", pref.name).apply()
         _uiState.update { it.copy(themePref = pref) }
+    }
+
+    fun toggleAndroidMode(): Boolean {
+        val next = !_uiState.value.androidMode
+        prefs.edit().putBoolean("android_mode", next).apply()
+        _uiState.update { it.copy(androidMode = next) }
+        return next
     }
 
     fun setLangPref(pref: EtgLanguagePreference) {

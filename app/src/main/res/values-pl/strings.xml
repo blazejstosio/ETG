@@ -339,6 +339,8 @@
     <string name="issue_r_write_settings">Wymaga zgody „Modyfikowanie ustawień systemu” (albo Shizuku).</string>
     <string name="issue_r_sound">Tego dźwięku nie ma na tym telefonie – był wbudowany w system starego telefonu, a kopia nie zawiera jego pliku.</string>
     <string name="st_open_sound_settings">Otwórz ustawienia dźwięku</string>
+    <string name="egg_android_on">Tryb Android włączony</string>
+    <string name="egg_android_off">Powrót do Graphene</string>
     <string name="fix_sound">Wybierz dźwięk ręcznie w Ustawienia → Dźwięk i wibracje albo zrób nową kopię na starym telefonie – nowa wersja ETG zapisuje w kopii pliki dźwięków.</string>
     <string name="issue_r_refused">System odrzucił tę zmianę.</string>
     <string name="issue_r_partial">Części elementów nie udało się zapisać. Już przywrócone nie zostaną zdublowane.</string>

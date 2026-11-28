@@ -53,6 +53,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +96,10 @@ import org.etg.migration.ui.theme.EtgLanguagePreference
 import org.etg.migration.ui.theme.EtgTheme
 import org.etg.migration.ui.theme.createLocalizedContext
 import org.etg.migration.ui.theme.GrapheneLogoMark
+import org.etg.migration.ui.theme.AndroidHeadMark
+import org.etg.migration.ui.theme.AndroidMenuBar
+import org.etg.migration.ui.theme.AndroidMenuBarActive
+import org.etg.migration.ui.theme.LocalAndroidMode
 import org.etg.migration.ui.theme.GrapheneMenuBar
 import org.etg.migration.ui.theme.GrapheneMenuBarActive
 import org.etg.migration.ui.theme.LocalGrapheneColors
@@ -109,7 +119,8 @@ class MainActivity : ComponentActivity() {
 
             EtgTheme(
                 themePreference = state.themePref,
-                languagePreference = state.langPref
+                languagePreference = state.langPref,
+                androidMode = state.androidMode
             ) {
                 EtgRootScreen(viewModel = vm, onMoveToBack = { moveTaskToBack(true) })
             }
@@ -197,7 +208,8 @@ private fun EtgRootScreen(viewModel: EtgViewModel, onMoveToBack: () -> Unit) {
             topBar = {
                 EtgTopBar(
                     langPref = state.langPref,
-                    onToggleLanguage = { next -> viewModel.setLangPref(next) }
+                    onToggleLanguage = { next -> viewModel.setLangPref(next) },
+                    onToggleAndroidMode = { viewModel.toggleAndroidMode() }
                 )
             },
             bottomBar = {
@@ -321,9 +333,16 @@ private fun RunBanner(run: OperationRun, onClick: () -> Unit) {
 @Composable
 private fun EtgTopBar(
     langPref: EtgLanguagePreference,
-    onToggleLanguage: (EtgLanguagePreference) -> Unit
+    onToggleLanguage: (EtgLanguagePreference) -> Unit,
+    onToggleAndroidMode: () -> Boolean
 ) {
     val g = LocalGrapheneColors.current
+    val androidMode = LocalAndroidMode.current
+    val context = LocalContext.current
+    val androidOn = stringResource(R.string.egg_android_on)
+    val androidOff = stringResource(R.string.egg_android_off)
+    var logoTaps by remember { mutableIntStateOf(0) }
+    var lastLogoTap by remember { mutableLongStateOf(0L) }
     val nextLang = when (langPref) {
         EtgLanguagePreference.PL -> EtgLanguagePreference.EN
         EtgLanguagePreference.EN -> EtgLanguagePreference.PL
@@ -338,13 +357,29 @@ private fun EtgTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(GrapheneMenuBar)
+            .background(if (androidMode) AndroidMenuBar else GrapheneMenuBar)
             .statusBarsPadding()
             .height(56.dp)
             .padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GrapheneLogoMark(iconSize = 34.dp, color = Color.White)
+        val logoModifier = Modifier.pointerInput(androidOn, androidOff) {
+            detectTapGestures {
+                val now = SystemClock.elapsedRealtime()
+                logoTaps = if (now - lastLogoTap <= 1500L) logoTaps + 1 else 1
+                lastLogoTap = now
+                if (logoTaps >= 5) {
+                    logoTaps = 0
+                    val on = onToggleAndroidMode()
+                    Toast.makeText(context, if (on) androidOn else androidOff, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        if (androidMode) {
+            AndroidHeadMark(iconSize = 34.dp, modifier = logoModifier)
+        } else {
+            GrapheneLogoMark(iconSize = 34.dp, color = Color.White, modifier = logoModifier)
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             text = stringResource(R.string.app_full_name),
@@ -361,7 +396,7 @@ private fun EtgTopBar(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(text = langBadge, style = MaterialTheme.typography.labelLarge, color = GrapheneMenuBarActive)
+            Text(text = langBadge, style = MaterialTheme.typography.labelLarge, color = if (androidMode) AndroidMenuBarActive else GrapheneMenuBarActive)
         }
     }
 }
