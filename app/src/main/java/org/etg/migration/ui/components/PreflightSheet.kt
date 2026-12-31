@@ -62,6 +62,7 @@ import org.etg.migration.ui.theme.EtgDimens
 import org.etg.migration.ui.theme.EtgDivider
 import org.etg.migration.ui.theme.EtgInsetPanel
 import org.etg.migration.ui.theme.EtgPasswordField
+import org.etg.migration.ui.theme.PasswordRepeatField
 import org.etg.migration.ui.theme.EtgProgressBar
 import org.etg.migration.ui.theme.EtgSwitchRow
 import org.etg.migration.ui.theme.EtgTone
@@ -113,6 +114,7 @@ fun PreflightSheet(
     val rootOk = state.rootStatus == RootBridge.Status.GRANTED
     val privOk = shizukuOk || rootOk
     val passwordInvalid = cfg.encryptArchive && cfg.encryptionPassword.length < 4
+    val passwordMismatch = cfg.encryptArchive && cfg.encryptionPassword != state.passwordRepeat
     val accessMissing = requiredMissingCats.isNotEmpty() || allFilesCats.isNotEmpty()
 
     fun autoPrivileged() {
@@ -379,6 +381,12 @@ fun PreflightSheet(
                     )
                     if (passwordInvalid) {
                         Text(stringResource(R.string.pf_encrypt_short), style = MaterialTheme.typography.bodySmall, color = g.warningAmber)
+                    } else {
+                        PasswordRepeatField(
+                            password = cfg.encryptionPassword,
+                            repeat = state.passwordRepeat,
+                            onRepeatChange = { viewModel.setPasswordRepeat(it) }
+                        )
                     }
                 }
             }
@@ -415,7 +423,7 @@ fun PreflightSheet(
                 else -> EtgButton(
                     text = stringResource(R.string.pf_continue),
                     onClick = onContinue,
-                    enabled = !passwordInvalid,
+                    enabled = !passwordInvalid && !passwordMismatch,
                     iconRes = if (cfg.encryptArchive) R.drawable.ic_lock else R.drawable.ic_upload,
                     size = EtgButtonSize.LARGE,
                     modifier = Modifier.fillMaxWidth()

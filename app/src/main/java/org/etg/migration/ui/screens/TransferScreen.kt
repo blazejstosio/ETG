@@ -8,6 +8,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -66,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import org.etg.migration.R
+import org.etg.migration.data.PermissionHelper
 import org.etg.migration.data.transfer.InterfaceKind
 import org.etg.migration.data.transfer.NetworkInterfaceInspector
 import org.etg.migration.data.transfer.NfcPairing
@@ -116,6 +119,20 @@ fun TransferScreen(
     LifecycleResumeEffect(Unit) {
         nfcState = NfcPairing.availability(context)
         onPauseOrDispose { }
+    }
+
+    var afterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.refreshAllScans()
+        afterPermissions?.invoke()
+        afterPermissions = null
+    }
+
+    fun askThen(missing: List<String>, action: () -> Unit) {
+        if (missing.isEmpty()) action() else {
+            afterPermissions = action
+            permissionLauncher.launch(missing.toTypedArray())
+        }
     }
 
     val listenNfc = state.transferRole == TransferRole.RECEIVE &&
@@ -193,7 +210,16 @@ fun TransferScreen(
         if (state.transferRole == TransferRole.SEND) {
             item(key = "sender") {
                 if (!state.senderRunning) {
-                    SenderIntroCard(state, onStart = { viewModel.startTransferSender() })
+                    SenderIntroCard(
+                        state,
+                        onStart = {
+                            val config = state.exportConfig
+                            askThen(
+                                PermissionHelper.missingForExport(context, config.selectedCategories, config.includeVideos) +
+                                    PermissionHelper.missingNotifications(context)
+                            ) { viewModel.startTransferSender() }
+                        }
+                    )
                 } else {
                     SenderPairingCard(
                         state = state,
@@ -439,7 +465,9 @@ fun TransferScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 EtgButton(
                                     text = stringResource(R.string.transfer_wifi_p2p_create),
-                                    onClick = { viewModel.createWifiDirectGroup() },
+                                    onClick = {
+                                        askThen(PermissionHelper.missingNearbyWifi(context)) { viewModel.createWifiDirectGroup() }
+                                    },
                                     style = EtgButtonStyle.TONAL,
                                     size = EtgButtonSize.SMALL
                                 )
@@ -456,7 +484,9 @@ fun TransferScreen(
                         } else {
                             EtgButton(
                                 text = stringResource(R.string.transfer_wifi_p2p_discover),
-                                onClick = { viewModel.discoverWifiDirectPeers() },
+                                onClick = {
+                                    askThen(PermissionHelper.missingNearbyWifi(context)) { viewModel.discoverWifiDirectPeers() }
+                                },
                                 iconRes = R.drawable.ic_refresh,
                                 style = EtgButtonStyle.TONAL,
                                 size = EtgButtonSize.SMALL

@@ -76,6 +76,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.etg.migration.service.CrashReporter
 import org.etg.migration.service.EtgNotifications
@@ -137,6 +138,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == EtgNotifications.ACTION_OPEN_STATUS) {
             OperationCenter.showStatus()
             EtgNotifications.cancelResult(this)
+        } else if (intent?.action == EtgNotifications.ACTION_OPEN_AUTO_BACKUP) {
+            intent.action = Intent.ACTION_MAIN
+            ViewModelProvider(this)[EtgViewModel::class.java].openAutoBackup()
         }
     }
 }
@@ -304,6 +308,7 @@ private fun RunBanner(run: OperationRun, onClick: () -> Unit) {
         when (run.kind) {
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
+            OperationKind.AUTO_BACKUP -> R.string.st_kind_auto_backup
             OperationKind.RESTORE -> R.string.st_kind_restore
             OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }

@@ -26,7 +26,7 @@
 <li>AES-256-GCM encryption with a key derived using PBKDF2-HMAC-SHA256 (210,000 iterations)</li>
 <li>Phone-to-phone transfer uses ECDH P-256 with a new key every session, and the sending phone must approve the receiver</li>
 <li>Every file carries a SHA-256 checksum that is checked on restore</li>
-<li>No internet permission is used for anything other than the local transfer between your own devices – no trackers, no analytics</li>
+<li>The network is used only for the local transfer between your own devices and, if you turn it on, for ntfy messages about backups – no trackers, no analytics</li>
 </ul>
 
 <p>You can choose exactly what to move, down to single apps, contacts or settings. If something cannot be moved, ETG skips it, keeps going and at the end shows what failed and why, with an option to try again.</p>

@@ -1,6 +1,7 @@
 package org.etg.migration.codec
 
 import org.etg.migration.model.ContactAddress
+import org.etg.migration.model.ContactDataRow
 import org.etg.migration.model.ContactEmail
 import org.etg.migration.model.ContactEvent
 import org.etg.migration.model.ContactPhone
@@ -10,6 +11,8 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 object VCardCodec {
+    private const val NICKNAME_MIME = "vnd.android.cursor.item/nickname"
+
     fun encodeAll(contacts: List<ContactRecord>): String {
         val sb = StringBuilder()
         for (contact in contacts) {
@@ -30,6 +33,9 @@ object VCardCodec {
         }
         lines += "FN:${escapeValue(fn)}"
         lines += "N:${escapeValue(contact.familyName)};${escapeValue(contact.givenName)};${escapeValue(contact.middleName)};${escapeValue(contact.prefix)};${escapeValue(contact.suffix)}"
+
+        val nicknames = contact.extras.filter { it.mimeType == NICKNAME_MIME }.mapNotNull { it.data["data1"] }
+        if (nicknames.isNotEmpty()) lines += "NICKNAME:${nicknames.joinToString(",") { escapeValue(it) }}"
 
         for (phone in contact.phones) {
             val typeStr = phoneTypeToVCard(phone.type)
@@ -98,6 +104,7 @@ object VCardCodec {
         val events = mutableListOf<ContactEvent>()
         val websites = mutableListOf<String>()
         val groups = mutableListOf<String>()
+        val extras = mutableListOf<ContactDataRow>()
         var photoBase64: String? = null
 
         for (rawLine in unfolded) {
@@ -119,6 +126,7 @@ object VCardCodec {
                 events.clear()
                 websites.clear()
                 groups.clear()
+                extras.clear()
                 photoBase64 = null
                 continue
             }
@@ -145,7 +153,8 @@ object VCardCodec {
                         events = events.toList(),
                         websites = websites.toList(),
                         groups = groups.toList(),
-                        photoBase64 = photoBase64
+                        photoBase64 = photoBase64,
+                        extras = extras.toList()
                     )
                 }
                 inCard = false
@@ -173,6 +182,9 @@ object VCardCodec {
                     middleName = unescapeValue(comps.getOrElse(2) { "" })
                     prefix = unescapeValue(comps.getOrElse(3) { "" })
                     suffix = unescapeValue(comps.getOrElse(4) { "" })
+                }
+                "NICKNAME" -> splitEscaped(decodedValue, ',').map { unescapeValue(it).trim() }.filter { it.isNotBlank() }.forEach {
+                    extras += ContactDataRow(NICKNAME_MIME, mapOf("data1" to it))
                 }
                 "TEL" -> {
                     val number = unescapeValue(decodedValue).trim()

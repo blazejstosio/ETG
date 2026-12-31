@@ -9,12 +9,16 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import org.etg.migration.data.PermissionHelper
 import org.etg.migration.data.archive.ArchiveSink
 import org.etg.migration.data.archive.IssueLog
 import org.etg.migration.data.archive.attempt
+import org.etg.migration.data.backup.AutoBackupFiles
+import org.etg.migration.data.backup.CappedInputStream
+import org.etg.migration.data.backup.OutputFile
 import org.etg.migration.model.IssuePhase
 import org.etg.migration.model.IssueReason
 import org.etg.migration.model.TransferIssue
@@ -329,7 +333,7 @@ object MediaAndFilesExporter {
         mediaIndexOut: MutableList<MediaFileEntry>,
         onItemProgress: (processed: Int, total: Int, label: String) -> Unit
     ): Int {
-        val items = collectDocumentsFiles(context, extraSafFolders).filter { documentKey(it) !in excluded }
+        val items = collectDocumentsFiles(context, extraSafFolders, sink.output).filter { documentKey(it) !in excluded }
         return exportDiskOrSafItems(context, items, ExportCategory.DOCUMENTS_DOWNLOADS, "documents", sink, mediaIndexOut, onItemProgress)
     }
 
@@ -340,7 +344,7 @@ object MediaAndFilesExporter {
         mediaIndexOut: MutableList<MediaFileEntry>,
         onItemProgress: (processed: Int, total: Int, label: String) -> Unit
     ): Int {
-        val items = collectVaultFiles(context, extraSafFolders)
+        val items = collectVaultFiles(context, extraSafFolders, sink.output)
         return exportDiskOrSafItems(context, items, ExportCategory.VAULT_KEYS_2FA, "vault", sink, mediaIndexOut, onItemProgress)
     }
 
@@ -366,7 +370,7 @@ object MediaAndFilesExporter {
                 fileName = f.name,
                 mimeType = guessMime(f.name),
                 sizeBytes = f.sizeBytes,
-                dateModifiedSec = System.currentTimeMillis() / 1000L
+                dateModifiedSec = lastModifiedSec(context, Uri.parse(f.uri))
             )
         }
         if (items.isEmpty()) return 0
@@ -389,12 +393,12 @@ object MediaAndFilesExporter {
                 for (rel in def.candidateFolders) {
                     val dir = File(root, rel)
                     if (dir.exists() && dir.isDirectory) {
-                        collectFilesRecursively(dir, root, items, visitedPaths)
+                        collectFilesRecursively(dir, root, items, visitedPaths, sink.output)
                     }
                 }
             }
         }
-        items += collectChatSafFiles(context, extraSafFolders)
+        items += collectChatSafFiles(context, extraSafFolders, sink.output)
         return exportDiskOrSafItems(context, items, ExportCategory.CHAT_BACKUPS, "chats", sink, mediaIndexOut, onItemProgress)
     }
 
@@ -491,6 +495,7 @@ object MediaAndFilesExporter {
                             abs.removePrefix(storageRoot).trimStart('/').substringBeforeLast('/', "")
                         } else ""
                     } else ""
+                    if (AutoBackupFiles.pathHasBackup(relPath)) continue
                     val normalizedRel = relPath.trim('/').ifBlank {
                         when (subBucket) {
                             "photos" -> "Pictures/ETG"
@@ -578,7 +583,11 @@ object MediaAndFilesExporter {
         return exported
     }
 
-    private fun collectDocumentsFiles(context: Context, extraSafFolders: List<String>): List<PendingDiskFile> {
+    private fun collectDocumentsFiles(
+        context: Context,
+        extraSafFolders: List<String>,
+        output: OutputFile? = null
+    ): List<PendingDiskFile> {
         val items = mutableListOf<PendingDiskFile>()
         val visited = hashSetOf<String>()
         if (PermissionHelper.hasAllFilesAccess(context)) {
@@ -586,20 +595,24 @@ object MediaAndFilesExporter {
             listOf("Documents", "Download").forEach { folder ->
                 val dir = File(root, folder)
                 if (dir.exists() && dir.isDirectory) {
-                    collectFilesRecursively(dir, root, items, visited)
+                    collectFilesRecursively(dir, root, items, visited, output)
                 }
             }
         }
         for (uriStr in extraSafFolders) {
             val docDir = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uriStr)) }.getOrNull()
             if (docDir != null && docDir.exists()) {
-                collectSafRecursively(docDir, "Documents/ETG_Custom/${docDir.name ?: "Folder"}", items)
+                collectSafRecursively(docDir, "Documents/ETG_Custom/${docDir.name ?: "Folder"}", items, output)
             }
         }
         return items
     }
 
-    private fun collectVaultFiles(context: Context, extraSafFolders: List<String>): List<PendingDiskFile> {
+    private fun collectVaultFiles(
+        context: Context,
+        extraSafFolders: List<String>,
+        output: OutputFile? = null
+    ): List<PendingDiskFile> {
         val candidates = mutableListOf<PendingDiskFile>()
         val visited = hashSetOf<String>()
         if (PermissionHelper.hasAllFilesAccess(context)) {
@@ -616,7 +629,7 @@ object MediaAndFilesExporter {
             val tmp = mutableListOf<PendingDiskFile>()
             dirs.forEach { d ->
                 if (d.exists() && d.isDirectory) {
-                    collectFilesRecursively(d, root, tmp, visited)
+                    collectFilesRecursively(d, root, tmp, visited, output)
                 }
             }
             candidates += tmp.filter { isVaultOrKeyFile(it.fileName, it.relativePath) }
@@ -625,14 +638,18 @@ object MediaAndFilesExporter {
             val docDir = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uriStr)) }.getOrNull()
             if (docDir != null && docDir.exists()) {
                 val tmp = mutableListOf<PendingDiskFile>()
-                collectSafRecursively(docDir, "Documents/ETG_Vault/${docDir.name ?: "Vault"}", tmp)
+                collectSafRecursively(docDir, "Documents/ETG_Vault/${docDir.name ?: "Vault"}", tmp, output)
                 candidates += tmp.filter { isVaultOrKeyFile(it.fileName, it.relativePath) }
             }
         }
         return candidates
     }
 
-    private fun collectChatSafFiles(context: Context, extraSafFolders: List<String>): List<PendingDiskFile> {
+    private fun collectChatSafFiles(
+        context: Context,
+        extraSafFolders: List<String>,
+        output: OutputFile? = null
+    ): List<PendingDiskFile> {
         val out = mutableListOf<PendingDiskFile>()
         for (uriStr in extraSafFolders) {
             val docDir = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uriStr)) }.getOrNull() ?: continue
@@ -642,7 +659,7 @@ object MediaAndFilesExporter {
                 nameLower.contains("telegram") || nameLower.contains("backup") ||
                 nameLower.contains("sinuschat")
             ) {
-                collectSafRecursively(docDir, "Download/ETG_Chats/${docDir.name ?: "Chats"}", out)
+                collectSafRecursively(docDir, "Download/ETG_Chats/${docDir.name ?: "Chats"}", out, output)
             }
         }
         return out
@@ -689,7 +706,7 @@ object MediaAndFilesExporter {
                 val r = attempt {
                     when {
                         item.file != null -> {
-                            item.file.inputStream().use { input ->
+                            CappedInputStream(item.file.inputStream(), item.file.length()).use { input ->
                                 sink.copyStream(path, category, input, compress = shouldCompress)
                             }
                             true
@@ -737,104 +754,146 @@ object MediaAndFilesExporter {
 
     enum class RestoreResult {
         WRITTEN,
+        RENAMED,
         SKIPPED,
         FAILED,
         CORRUPTED;
 
-        val ok get() = this == WRITTEN || this == SKIPPED
+        val ok get() = this == WRITTEN || this == RENAMED || this == SKIPPED
     }
+
+    class RestoreSource(
+        val sizeBytes: Long,
+        val sha256: String?,
+        val verify: () -> Boolean = { true }
+    )
 
     fun restoreMediaOrFileEntry(
         context: Context,
         entry: MediaFileEntry,
         inputStream: InputStream,
-        verify: () -> Boolean = { true }
-    ): RestoreResult {
-        val hasAllFiles = PermissionHelper.hasAllFilesAccess(context)
-        return when (entry.category) {
-            ExportCategory.PHOTOS_VIDEOS -> restoreViaMediaStore(
+        source: RestoreSource
+    ): RestoreResult = when (entry.category) {
+        ExportCategory.PHOTOS_VIDEOS -> {
+            val isVideo = entry.mimeType.startsWith("video/") || entry.archivePath.contains("/videos/")
+            restoreViaMediaStore(
                 context = context,
                 entry = entry,
                 inputStream = inputStream,
-                isVideo = entry.mimeType.startsWith("video/") || entry.archivePath.contains("/videos/"),
-                isAudio = false,
-                verify = verify
+                source = source,
+                collection = when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isVideo ->
+                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                },
+                relativePath = mediaFolder(entry)
             )
-            ExportCategory.AUDIO_RINGTONES -> restoreViaMediaStore(
-                context = context,
-                entry = entry,
-                inputStream = inputStream,
-                isVideo = false,
-                isAudio = true,
-                verify = verify
-            )
-            ExportCategory.DOCUMENTS_DOWNLOADS,
-            ExportCategory.VAULT_KEYS_2FA,
-            ExportCategory.CHAT_BACKUPS -> restoreFileDirectlyOrMediaStore(
-                context = context,
-                entry = entry,
-                inputStream = inputStream,
-                hasAllFiles = hasAllFiles,
-                verify = verify
-            )
+        }
+        ExportCategory.AUDIO_RINGTONES -> restoreViaMediaStore(
+            context = context,
+            entry = entry,
+            inputStream = inputStream,
+            source = source,
+            collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            relativePath = mediaFolder(entry),
+            extraValues = audioFlags(mediaFolder(entry))
+        )
+        ExportCategory.DOCUMENTS_DOWNLOADS,
+        ExportCategory.VAULT_KEYS_2FA,
+        ExportCategory.CHAT_BACKUPS -> when {
+            PermissionHelper.hasAllFilesAccess(context) -> restoreDirectly(entry, inputStream, source)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                val folder = sharedFolder(entry)
+                restoreViaMediaStore(
+                    context = context,
+                    entry = entry,
+                    inputStream = inputStream,
+                    source = source,
+                    collection = if (folder.startsWith("Documents/")) {
+                        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    } else MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    relativePath = folder
+                )
+            }
             else -> RestoreResult.FAILED
         }
+        else -> RestoreResult.FAILED
     }
 
     private class CorruptedEntry : Exception()
+
+    private fun mediaFolder(entry: MediaFileEntry): String =
+        entry.relativePath.trim('/').let { if (it.isEmpty()) "ETG_Restored/" else "$it/" }
+
+    private fun sharedFolder(entry: MediaFileEntry): String {
+        val relDir = entry.relativePath.trim('/')
+        return when (entry.category) {
+            ExportCategory.VAULT_KEYS_2FA -> "Download/ETG_Vault/"
+            ExportCategory.CHAT_BACKUPS -> "Download/ETG_Chat_Backups/${relDir.ifEmpty { "Backups" }}/"
+            else -> if (relDir.substringBefore('/') in setOf("Documents", "Download")) "$relDir/" else "Download/ETG_Docs/$relDir/"
+        }.replace("//", "/")
+    }
+
+    private fun audioFlags(relativePath: String): ContentValues {
+        val lowerRel = relativePath.lowercase()
+        val ringtone = lowerRel.contains("ringtone")
+        val alarm = lowerRel.contains("alarm")
+        val notification = lowerRel.contains("notification")
+        return ContentValues().apply {
+            put(MediaStore.Audio.Media.IS_RINGTONE, ringtone)
+            put(MediaStore.Audio.Media.IS_ALARM, alarm)
+            put(MediaStore.Audio.Media.IS_NOTIFICATION, notification)
+            put(MediaStore.Audio.Media.IS_MUSIC, !ringtone && !alarm && !notification)
+        }
+    }
 
     private fun restoreViaMediaStore(
         context: Context,
         entry: MediaFileEntry,
         inputStream: InputStream,
-        isVideo: Boolean,
-        isAudio: Boolean,
-        verify: () -> Boolean
+        source: RestoreSource,
+        collection: Uri,
+        relativePath: String,
+        extraValues: ContentValues? = null
     ): RestoreResult {
         val cr = context.contentResolver
-        val collection = when {
-            isVideo -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            isAudio -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        }
-
-        val cleanRel = entry.relativePath.trim('/').let { if (it.isEmpty()) "ETG_Restored/" else "$it/" }
+        var nameTaken = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val dupCheck = runCatching {
+            val sameFolder = mutableListOf<Triple<Uri, String, Long>>()
+            runCatching {
                 cr.query(
                     collection,
-                    arrayOf(MediaStore.MediaColumns._ID),
-                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.SIZE} = ?",
-                    arrayOf(entry.fileName, cleanRel, entry.sizeBytes.toString()),
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND (${MediaStore.MediaColumns.DISPLAY_NAME} = ? OR ${MediaStore.MediaColumns.SIZE} = ?)",
+                    arrayOf(relativePath, entry.fileName, source.sizeBytes.toString()),
                     null
-                )?.use { it.count > 0 } ?: false
-            }.getOrDefault(false)
-            if (dupCheck) return RestoreResult.SKIPPED
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        sameFolder += Triple(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1).orEmpty(), c.getLong(2))
+                    }
+                }
+            }
+            nameTaken = sameFolder.any { it.second.equals(entry.fileName, ignoreCase = true) }
+            val alreadyThere = sameFolder.any { (uri, name, size) ->
+                size == source.sizeBytes && SafeRestore.isSameOrNumbered(name, entry.fileName) &&
+                    SafeRestore.sameContent(source.sha256) { cr.openInputStream(uri) }
+            }
+            if (alreadyThere) return RestoreResult.SKIPPED
         }
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType.ifBlank { "application/octet-stream" })
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, cleanRel)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            if (isAudio) {
-                val lowerRel = cleanRel.lowercase()
-                put(MediaStore.Audio.Media.IS_RINGTONE, lowerRel.contains("ringtone"))
-                put(MediaStore.Audio.Media.IS_ALARM, lowerRel.contains("alarm"))
-                put(MediaStore.Audio.Media.IS_NOTIFICATION, lowerRel.contains("notification"))
-                put(
-                    MediaStore.Audio.Media.IS_MUSIC,
-                    !lowerRel.contains("ringtone") && !lowerRel.contains("alarm") && !lowerRel.contains("notification")
-                )
-            }
+            extraValues?.let { putAll(it) }
         }
 
         val uri = cr.insert(collection, values) ?: return RestoreResult.FAILED
@@ -842,76 +901,47 @@ object MediaAndFilesExporter {
             cr.openOutputStream(uri)?.use { out ->
                 inputStream.copyTo(out, 64 * 1024)
             } ?: throw IllegalStateException("Cannot open output stream")
-            if (!verify()) throw CorruptedEntry()
+            if (!source.verify()) throw CorruptedEntry()
+            keepDate(context, uri, entry)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val doneValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                 cr.update(uri, doneValues, null, null)
             }
-            RestoreResult.WRITTEN
+            if (nameTaken) RestoreResult.RENAMED else RestoreResult.WRITTEN
         }.getOrElse {
             runCatching { cr.delete(uri, null, null) }
             if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
         }
     }
 
-    private fun restoreFileDirectlyOrMediaStore(
-        context: Context,
-        entry: MediaFileEntry,
-        inputStream: InputStream,
-        hasAllFiles: Boolean,
-        verify: () -> Boolean
-    ): RestoreResult {
+    private fun keepDate(context: Context, uri: Uri, entry: MediaFileEntry) {
+        if (entry.dateModifiedSec <= 0L) return
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+                if (c.moveToFirst()) File(c.getString(0)).setLastModified(entry.dateModifiedSec * 1000L)
+            }
+        }
+    }
+
+    private fun restoreDirectly(entry: MediaFileEntry, inputStream: InputStream, source: RestoreSource): RestoreResult {
         val relDir = entry.relativePath.trim('/')
-        if (hasAllFiles) {
-            val root = Environment.getExternalStorageDirectory()
-            val targetDir = if (relDir.isEmpty()) File(root, "Download/ETG_Restored") else File(root, relDir)
-            if (!targetDir.exists()) targetDir.mkdirs()
-            val outFile = File(targetDir, entry.fileName)
-            if (outFile.exists() && outFile.length() == entry.sizeBytes && entry.sizeBytes > 0L) {
-                return RestoreResult.SKIPPED
-            }
-            val partFile = File(targetDir, ".${entry.fileName}.etgpart")
-            return runCatching {
-                partFile.outputStream().use { out -> inputStream.copyTo(out, 64 * 1024) }
-                if (!verify()) throw CorruptedEntry()
-                if (outFile.exists()) outFile.delete()
-                check(partFile.renameTo(outFile)) { "rename failed" }
-                RestoreResult.WRITTEN
-            }.getOrElse {
-                partFile.delete()
-                if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
-            }
+        val root = Environment.getExternalStorageDirectory()
+        val targetDir = if (relDir.isEmpty()) File(root, "Download/ETG_Restored") else File(root, relDir)
+        if (!targetDir.exists()) targetDir.mkdirs()
+        val target = SafeRestore.target(targetDir, entry.fileName, source.sizeBytes, source.sha256)
+        if (target !is SafeRestore.Target.Write) return RestoreResult.SKIPPED
+        val partFile = File(targetDir, ".${entry.fileName}.etgpart")
+        return runCatching {
+            partFile.outputStream().use { out -> inputStream.copyTo(out, 64 * 1024) }
+            if (!source.verify()) throw CorruptedEntry()
+            check(!target.file.exists() && partFile.renameTo(target.file)) { "rename failed" }
+            if (entry.dateModifiedSec > 0L) target.file.setLastModified(entry.dateModifiedSec * 1000L)
+            if (target.renamed) RestoreResult.RENAMED else RestoreResult.WRITTEN
+        }.getOrElse {
+            partFile.delete()
+            if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cr = context.contentResolver
-            val subFolder = when (entry.category) {
-                ExportCategory.VAULT_KEYS_2FA -> "Download/ETG_Vault/"
-                ExportCategory.CHAT_BACKUPS -> "Download/ETG_Chat_Backups/${relDir.ifEmpty { "Backups" }}/"
-                else -> if (relDir.startsWith("Documents") || relDir.startsWith("Download")) "$relDir/" else "Download/ETG_Docs/$relDir/"
-            }.replace("//", "/")
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, entry.fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, entry.mimeType.ifBlank { "application/octet-stream" })
-                put(MediaStore.MediaColumns.RELATIVE_PATH, subFolder)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = cr.insert(collection, values) ?: return RestoreResult.FAILED
-            return runCatching {
-                cr.openOutputStream(uri)?.use { out -> inputStream.copyTo(out, 64 * 1024) }
-                    ?: throw IllegalStateException("Cannot open download output stream")
-                if (!verify()) throw CorruptedEntry()
-                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                cr.update(uri, done, null, null)
-                RestoreResult.WRITTEN
-            }.getOrElse {
-                runCatching { cr.delete(uri, null, null) }
-                if (it is CorruptedEntry) RestoreResult.CORRUPTED else RestoreResult.FAILED
-            }
-        }
-        return RestoreResult.FAILED
     }
 
     private fun countDirFiles(dir: File): Pair<Int, Long> {
@@ -940,7 +970,8 @@ object MediaAndFilesExporter {
         dir: File,
         storageRoot: File,
         out: MutableList<PendingDiskFile>,
-        visitedCanonical: MutableSet<String>
+        visitedCanonical: MutableSet<String>,
+        output: OutputFile?
     ) {
         val stack = ArrayDeque<File>()
         stack.addLast(dir)
@@ -951,11 +982,13 @@ object MediaAndFilesExporter {
             if (!visitedCanonical.add(canonical)) continue
             val children = current.listFiles() ?: continue
             for (child in children) {
+                if (AutoBackupFiles.isBackup(child.name)) continue
                 if (child.isDirectory) {
                     if (child.name != ".thumbnails" && child.name != ".Trash") {
                         stack.addLast(child)
                     }
                 } else if (child.isFile) {
+                    if (output?.matches(child) == true) continue
                     val parentAbs = child.parentFile?.absolutePath.orEmpty()
                     val relPath = if (parentAbs.startsWith(rootPath)) {
                         parentAbs.removePrefix(rootPath).trim('/')
@@ -977,13 +1010,17 @@ object MediaAndFilesExporter {
     private fun collectSafRecursively(
         dir: DocumentFile,
         relPath: String,
-        out: MutableList<PendingDiskFile>
+        out: MutableList<PendingDiskFile>,
+        output: OutputFile?
     ) {
         for (child in dir.listFiles()) {
             val name = child.name ?: continue
+            if (AutoBackupFiles.isBackup(name)) continue
             if (child.isDirectory) {
-                collectSafRecursively(child, "$relPath/$name", out)
+                collectSafRecursively(child, "$relPath/$name", out, output)
             } else if (child.isFile) {
+                val modifiedMs = child.lastModified()
+                if (output?.matches(child.uri, name, modifiedMs) == true) continue
                 out += PendingDiskFile(
                     file = null,
                     docUri = child.uri,
@@ -991,11 +1028,17 @@ object MediaAndFilesExporter {
                     fileName = name,
                     mimeType = child.type ?: guessMime(name),
                     sizeBytes = child.length(),
-                    dateModifiedSec = child.lastModified() / 1000L
+                    dateModifiedSec = modifiedMs / 1000L
                 )
             }
         }
     }
+
+    private fun lastModifiedSec(context: Context, uri: Uri): Long = runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getLong(0) / 1000L else 0L } ?: 0L
+    }.getOrDefault(0L)
 
     private fun isPrecompressed(fileName: String): Boolean {
         val ext = fileName.substringAfterLast('.', "").lowercase()

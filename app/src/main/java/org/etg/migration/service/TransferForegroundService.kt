@@ -10,6 +10,8 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import org.etg.migration.R
+import org.etg.migration.data.backup.AutoBackupStore
+import org.etg.migration.model.AutoBackupProblem
 
 class TransferForegroundService : Service() {
     companion object {
@@ -19,6 +21,17 @@ class TransferForegroundService : Service() {
         private const val EXTRA_TEXT = "extra_text"
         private const val EXTRA_PROGRESS = "extra_progress"
         private const val EXTRA_FOR_RUN = "extra_for_run"
+        private const val ACTION_AUTO_BACKUP = "org.etg.migration.action.RUN_AUTO_BACKUP"
+        private const val EXTRA_SHOW_STATUS = "extra_show_status"
+
+        @Volatile
+        var busy = false
+            private set
+
+        fun autoBackupIntent(context: Context, showStatus: Boolean): Intent =
+            Intent(context, TransferForegroundService::class.java)
+                .setAction(ACTION_AUTO_BACKUP)
+                .putExtra(EXTRA_SHOW_STATUS, showStatus)
 
         fun startOrUpdate(
             context: Context,
@@ -54,6 +67,7 @@ class TransferForegroundService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var shown: Notification? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -66,6 +80,11 @@ class TransferForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_AUTO_BACKUP) {
+            startAutoBackup(intent.getBooleanExtra(EXTRA_SHOW_STATUS, false))
+            return START_NOT_STICKY
+        }
+        busy = true
         val run = OperationCenter.run.value
         val notif: Notification = if (intent?.getBooleanExtra(EXTRA_FOR_RUN, false) == true && run != null) {
             EtgNotifications.progress(this, run)
@@ -80,6 +99,29 @@ class TransferForegroundService : Service() {
             )
         }
 
+        enterForeground(notif)
+        return START_NOT_STICKY
+    }
+
+    private fun startAutoBackup(showStatus: Boolean) {
+        val res = EtgNotifications.localized(this)
+        val current = shown?.takeIf { busy || AutoBackupRunner.active }
+        enterForeground(
+            current ?: EtgNotifications.generic(
+                this,
+                res.getString(R.string.st_kind_auto_backup),
+                res.getString(R.string.nt_preparing),
+                -1,
+                openStatus = false
+            )
+        )
+        if (AutoBackupRunner.start(this, showStatus) || AutoBackupRunner.active) return
+        EtgNotifications.postReminder(this, AutoBackupStore.load(this), AutoBackupProblem.BUSY)
+        if (!busy) stopSelf()
+    }
+
+    private fun enterForeground(notif: Notification) {
+        shown = notif
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
                 this,
@@ -90,10 +132,14 @@ class TransferForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
-        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
     }
 
     override fun onDestroy() {
+        busy = false
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }

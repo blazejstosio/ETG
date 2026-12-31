@@ -56,7 +56,7 @@ import org.etg.migration.ui.theme.EtgDimens
 import org.etg.migration.ui.theme.EtgTone
 import org.etg.migration.ui.theme.LocalGrapheneColors
 
-private fun runtimeForRestore(category: ExportCategory): List<String> = when (category) {
+fun runtimeForRestore(category: ExportCategory): List<String> = when (category) {
     ExportCategory.CONTACTS -> listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
     ExportCategory.CALENDAR -> listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
     ExportCategory.CALL_LOG -> listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG)

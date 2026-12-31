@@ -3,6 +3,7 @@ package org.etg.migration.ui.screens
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import org.etg.migration.R
+import org.etg.migration.model.AutoBackupProblem
 import org.etg.migration.model.ExportCategory
 
 data class CategoryUiMeta(
@@ -24,4 +25,16 @@ fun ExportCategory.uiMeta(): CategoryUiMeta = when (this) {
     ExportCategory.WIFI_NETWORKS -> CategoryUiMeta(R.string.cat_wifi_title, R.string.cat_wifi_desc, R.drawable.ic_wifi)
     ExportCategory.APPS_AND_APKS -> CategoryUiMeta(R.string.cat_apps_title, R.string.cat_apps_desc, R.drawable.ic_apps)
     ExportCategory.SYSTEM_SETTINGS -> CategoryUiMeta(R.string.cat_settings_title, R.string.cat_settings_desc, R.drawable.ic_tune)
+}
+
+@StringRes
+fun AutoBackupProblem.messageRes(): Int = when (this) {
+    AutoBackupProblem.NO_CATEGORIES -> R.string.ab_problem_categories
+    AutoBackupProblem.NO_FOLDER -> R.string.ab_problem_folder
+    AutoBackupProblem.NO_PASSWORD -> R.string.ab_problem_password
+    AutoBackupProblem.NO_PERMISSION -> R.string.ab_problem_permission
+    AutoBackupProblem.NO_FILE_ACCESS -> R.string.ab_problem_files
+    AutoBackupProblem.USB_MISSING -> R.string.ab_problem_usb
+    AutoBackupProblem.FOLDER_GONE -> R.string.ab_problem_gone
+    AutoBackupProblem.BUSY -> R.string.ab_problem_busy
 }

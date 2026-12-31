@@ -211,7 +211,14 @@ data class ContactRecord(
     val photoBase64: String? = null,
     val starred: Boolean = false,
     val sendToVoicemail: Boolean = false,
-    val customRingtone: SoundRef? = null
+    val customRingtone: SoundRef? = null,
+    val extras: List<ContactDataRow> = emptyList()
+)
+
+@Serializable
+data class ContactDataRow(
+    val mimeType: String,
+    val data: Map<String, String> = emptyMap()
 )
 
 @Serializable
@@ -235,7 +242,12 @@ data class CalendarEventRecord(
     val rdate: String? = null,
     val exdate: String? = null,
     val duration: String? = null,
-    val reminders: List<CalendarReminderRecord> = emptyList()
+    val reminders: List<CalendarReminderRecord> = emptyList(),
+    val eventId: Long = 0L,
+    val originalEventId: Long? = null,
+    val originalInstanceMs: Long? = null,
+    val originalAllDay: Boolean = false,
+    val status: Int? = null
 )
 
 @Serializable
@@ -285,7 +297,10 @@ data class MmsRecord(
     val read: Int = 1,
     val subject: String? = null,
     val addresses: List<MmsAddressRecord> = emptyList(),
-    val parts: List<MmsPartRecord> = emptyList()
+    val parts: List<MmsPartRecord> = emptyList(),
+    val recipients: List<String> = emptyList(),
+    val subjectCharset: Int = 106,
+    val dateSentSec: Long = 0L
 )
 
 @Serializable

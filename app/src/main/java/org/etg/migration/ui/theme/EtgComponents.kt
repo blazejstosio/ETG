@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -646,6 +647,24 @@ fun EtgPasswordField(
         },
         modifier = modifier.fillMaxWidth()
     )
+}
+
+@Composable
+fun PasswordRepeatField(password: String, repeat: String, onRepeatChange: (String) -> Unit) {
+    val mismatch = repeat.isNotEmpty() && repeat != password
+    EtgPasswordField(
+        value = repeat,
+        onValueChange = onRepeatChange,
+        label = stringResource(R.string.export_password_repeat),
+        isError = mismatch
+    )
+    if (mismatch) {
+        Text(
+            stringResource(R.string.export_password_mismatch),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalGrapheneColors.current.errorRed
+        )
+    }
 }
 
 @Composable

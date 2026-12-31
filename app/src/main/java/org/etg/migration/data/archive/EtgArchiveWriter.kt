@@ -10,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.etg.migration.crypto.EtgChunkedCipherOutputStream
 import org.etg.migration.crypto.HashingOutputStream
+import org.etg.migration.data.backup.OutputFile
 import org.etg.migration.data.exporter.AppsExporter
 import org.etg.migration.data.exporter.AuthenticatorExporter
 import org.etg.migration.data.exporter.CalendarExporter
@@ -49,6 +50,8 @@ interface ArchiveSink : Closeable {
     val totalBytesWritten: Long
 
     val issues: IssueLog
+
+    val output: OutputFile? get() = null
 
     val failedEntries: List<String> get() = emptyList()
 
@@ -106,6 +109,7 @@ class ZipArchiveSink(
     private val rawOutput: OutputStream,
     encryptionPassword: String?,
     private val isCancelled: () -> Boolean = { false },
+    override val output: OutputFile? = null,
     private val onBytesProgress: (Long) -> Unit = {}
 ) : ArchiveSink {
     private val encryptedStream: OutputStream = if (!encryptionPassword.isNullOrBlank()) {

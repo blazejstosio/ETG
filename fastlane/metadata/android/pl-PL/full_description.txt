@@ -26,7 +26,7 @@
 <li>Szyfrowanie AES-256-GCM z kluczem wyprowadzanym przez PBKDF2-HMAC-SHA256 (210 000 iteracji)</li>
 <li>Przesyłanie między telefonami używa ECDH P-256 z nowym kluczem w każdej sesji, a telefon wysyłający musi zatwierdzić odbiorcę</li>
 <li>Każdy plik ma sumę kontrolną SHA-256 sprawdzaną przy przywracaniu</li>
-<li>Internet służy wyłącznie do lokalnego przesyłania między Twoimi urządzeniami – bez trackerów i bez analityki</li>
+<li>Sieć służy tylko do lokalnego przesyłania między Twoimi urządzeniami i, jeśli to włączysz, do wiadomości ntfy o kopiach – bez trackerów i bez analityki</li>
 </ul>
 
 <p>Możesz wybrać dokładnie, co przenieść, aż do pojedynczych aplikacji, kontaktów czy ustawień. Jeśli czegoś nie da się przenieść, ETG to pomija, działa dalej, a na końcu pokazuje, co się nie udało i dlaczego, z opcją ponowienia.</p>

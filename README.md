@@ -9,7 +9,7 @@
 ## Co przenosi ETG? / What ETG Migrates
 
 1. **Kontakty / Contacts** — `contacts/contacts.vcf` (vCard 3.0 UTF-8) + `contacts.json` + HD zdjęcia kontaktów; przywracane lokalnie na GrapheneOS bez konta Google.
-2. **Wiadomości SMS i MMS / SMS & MMS** — wątki SMS, metadane MMS oraz załączniki (`messages/sms_mms.json` + standardowy `messages/sms_backup.xml`). Przywracanie przez tymczasową rolę domyślnej aplikacji SMS (`RoleManager.ROLE_SMS`).
+2. **Wiadomości SMS i MMS / SMS & MMS** — rozmowy SMS i MMS razem z załącznikami (`messages/sms_mms.json` + standardowy `messages/sms_backup.xml`). Przywracanie przez tymczasową rolę domyślnej aplikacji SMS (`RoleManager.ROLE_SMS`).
 3. **Historia połączeń / Call Log** — połączenia przychodzące, wychodzące, nieodebrane i odrzucone.
 4. **Komunikatory i historia czatów / Messengers & Chat Backups** — wykrywa Signal, Molly, WhatsApp, Telegram, Element, Session, SimpleX; eksportuje lokalne kopie zapasowe (`Android/media/com.whatsapp/WhatsApp/...`, `Signal/Backups/...` oraz wybrane foldery SAF) z zachowaniem oryginalnej struktury ścieżek.
 5. **Kalendarz / Calendar & Events** — pliki `.ics` (RFC 5545) + `calendar.json` (powtarzanie `RRULE` + przypomnienia `VALARM`). Na świeżym GrapheneOS automatycznie tworzy lokalny kalendarz offline (`ETG Local Calendar`).
@@ -28,6 +28,14 @@
 2. **Pendrive / Dysk USB-OTG** — bezpośredni zapis na pamięć USB (z automatycznym ostrzeżeniem dla limitu 4 GB FAT32 i trybem rozpakowanego folderu USB).
 3. **Kablowo (USB-C / ADB)** — bezpośredni transfer po kablu przez Tethering USB-C (`usb0`/`rndis0`) lub przez komputer z `adb forward tcp:47821 tcp:47821` oraz wbudowany serwer HTTP z kodem PIN dla przeglądarki PC (`adb forward tcp:47822 tcp:47822`).
 4. **Bezprzewodowo (Wi-Fi / P2P / QR)** — bezpośredni transfer TCP szyfrowany sesyjnie z 6-cyfrowym kodem PIN, parowaniem kodem QR, automatycznym wykrywaniem mDNS/NSD w sieci LAN/Hotspot oraz obsługą Wi-Fi Direct bez routera.
+
+---
+
+## Automatyczna kopia / Automatic Backup
+
+ETG może co jakiś czas przypominać o kopii i zapisywać ją w telefonie lub na USB. Wiadomości ntfy o kopiach są opcjonalne i domyślnie wyłączone; to jedyna funkcja, która łączy się z internetem.
+
+ETG can remind you about backups and save them to the phone or a USB drive. ntfy messages about backups are optional and off by default; they are the only feature that connects to the internet.
 
 ---
 

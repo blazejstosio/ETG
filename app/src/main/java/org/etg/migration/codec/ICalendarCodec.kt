@@ -12,6 +12,7 @@ object ICalendarCodec {
     private val utcFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
         .withZone(ZoneOffset.UTC)
     private val localDateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
+    private const val STATUS_CANCELED = 2
     private val dateFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
 
     fun encodeCalendar(calendarName: String, events: List<CalendarEventRecord>): String {
@@ -22,9 +23,25 @@ object ICalendarCodec {
         lines += "CALSCALE:GREGORIAN"
         lines += "X-WR-CALNAME:${escapeText(calendarName)}"
 
+        val uidById = events.filter { it.eventId > 0L && it.originalInstanceMs == null }.associate { it.eventId to it.uid }
         for (event in events) {
+            val instanceMs = event.originalInstanceMs
+            val masterUid = instanceMs?.let { uidById[event.originalEventId] }
+            val canceled = event.status == STATUS_CANCELED
+            if (canceled && instanceMs != null && masterUid == null) continue
             lines += "BEGIN:VEVENT"
-            lines += "UID:${escapeText(event.uid)}"
+            lines += "UID:${escapeText(masterUid ?: event.uid)}"
+            if (instanceMs != null && masterUid != null) {
+                val instance = Instant.ofEpochMilli(instanceMs)
+                lines += if (event.originalAllDay) {
+                    "RECURRENCE-ID;VALUE=DATE:${dateFormatter.format(instance.atZone(ZoneOffset.UTC))}"
+                } else "RECURRENCE-ID:${utcFormatter.format(instance)}"
+            }
+            when (event.status) {
+                0 -> lines += "STATUS:TENTATIVE"
+                1 -> lines += "STATUS:CONFIRMED"
+                STATUS_CANCELED -> lines += "STATUS:CANCELLED"
+            }
             lines += "DTSTAMP:${utcFormatter.format(Instant.now())}"
             if (event.allDay) {
                 val startDate = Instant.ofEpochMilli(event.dtStartMs)
@@ -55,12 +72,8 @@ object ICalendarCodec {
             if (!event.rrule.isNullOrBlank()) {
                 lines += "RRULE:${event.rrule}"
             }
-            if (!event.rdate.isNullOrBlank()) {
-                lines += "RDATE:${event.rdate}"
-            }
-            if (!event.exdate.isNullOrBlank()) {
-                lines += "EXDATE:${event.exdate}"
-            }
+            lines += dateLines("RDATE", event.rdate)
+            lines += dateLines("EXDATE", event.exdate)
             for (reminder in event.reminders) {
                 lines += "BEGIN:VALARM"
                 lines += "ACTION:DISPLAY"
@@ -78,6 +91,17 @@ object ICalendarCodec {
         }
         return out.toString()
     }
+
+    private fun dateLines(property: String, value: String?): List<String> =
+        value.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { line ->
+            val zone = line.substringBefore(';', "")
+            val dates = line.substringAfter(';')
+            when {
+                zone.isNotEmpty() -> "$property;TZID=$zone:$dates"
+                dates.substringBefore(',').length == 8 -> "$property;VALUE=DATE:$dates"
+                else -> "$property:$dates"
+            }
+        }
 
     fun decodeCalendar(icsContent: String, defaultCalendarName: String = "ETG Local Calendar"): List<CalendarEventRecord> {
         val lines = VCardCodec.unfoldLines(icsContent)
@@ -97,6 +121,9 @@ object ICalendarCodec {
         var rdate: String? = null
         var exdate: String? = null
         var duration: String? = null
+        var instanceMs: Long? = null
+        var instanceAllDay = false
+        var status: Int? = null
         val reminders = mutableListOf<CalendarReminderRecord>()
 
         for (rawLine in lines) {
@@ -117,6 +144,9 @@ object ICalendarCodec {
                     rdate = null
                     exdate = null
                     duration = null
+                    instanceMs = null
+                    instanceAllDay = false
+                    status = null
                     reminders.clear()
                     continue
                 }
@@ -140,7 +170,10 @@ object ICalendarCodec {
                             rdate = rdate,
                             exdate = exdate,
                             duration = duration,
-                            reminders = reminders.toList()
+                            reminders = reminders.toList(),
+                            originalInstanceMs = instanceMs,
+                            originalAllDay = instanceAllDay,
+                            status = status
                         )
                     }
                     inEvent = false
@@ -198,13 +231,29 @@ object ICalendarCodec {
                         dtEndMs = parsed.first
                     }
                 }
+                "RECURRENCE-ID" -> parseDateOrDateTime(value, params.contains("VALUE=DATE"))?.let {
+                    instanceMs = it.first
+                    instanceAllDay = it.second
+                }
+                "STATUS" -> status = when (value.trim().uppercase()) {
+                    "TENTATIVE" -> 0
+                    "CONFIRMED" -> 1
+                    "CANCELLED" -> STATUS_CANCELED
+                    else -> null
+                }
                 "RRULE" -> rrule = value.trim()
-                "RDATE" -> rdate = value.trim()
-                "EXDATE" -> exdate = value.trim()
+                "RDATE" -> rdate = addDates(rdate, header, value)
+                "EXDATE" -> exdate = addDates(exdate, header, value)
                 "DURATION" -> duration = value.trim()
             }
         }
         return events
+    }
+
+    private fun addDates(current: String?, header: String, value: String): String {
+        val zone = header.split(';').firstOrNull { it.startsWith("TZID=", ignoreCase = true) }?.substringAfter('=')
+        val line = if (zone.isNullOrBlank()) value.trim() else "$zone;${value.trim()}"
+        return if (current == null) line else "$current\n$line"
     }
 
     private fun parseDateOrDateTime(value: String, explicitDate: Boolean): Pair<Long, Boolean>? {

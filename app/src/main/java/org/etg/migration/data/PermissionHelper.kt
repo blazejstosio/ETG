@@ -155,29 +155,20 @@ object PermissionHelper {
         } else emptyList()
     }
 
+    fun missingForExport(context: Context, categories: Collection<ExportCategory>, includeVideos: Boolean): List<String> =
+        categories.flatMap { missingRuntimeFor(context, it, includeVideos) }.distinct()
+
+    fun missingNotifications(context: Context): List<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifications(context)) {
+            listOf(Manifest.permission.POST_NOTIFICATIONS)
+        } else emptyList()
+
+    fun missingNearbyWifi(context: Context): List<String> = when {
+        hasNearbyWifi(context) -> emptyList()
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        else -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
     fun isOptionalPermission(permission: String): Boolean =
         permission == Manifest.permission.BLUETOOTH_CONNECT || permission == "android.permission.POST_NOTIFICATIONS"
-
-    fun allCoreRuntimePermissions(): Array<String> {
-        val perms = mutableListOf(
-            Manifest.permission.READ_CONTACTS,
-            Manifest.permission.WRITE_CONTACTS,
-            Manifest.permission.READ_CALENDAR,
-            Manifest.permission.WRITE_CALENDAR,
-            Manifest.permission.READ_SMS,
-            Manifest.permission.READ_CALL_LOG,
-            Manifest.permission.WRITE_CALL_LOG
-        )
-        perms += mediaPermissionsToRequest(includeAudio = true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms += Manifest.permission.BLUETOOTH_CONNECT
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms += Manifest.permission.NEARBY_WIFI_DEVICES
-            perms += Manifest.permission.POST_NOTIFICATIONS
-        } else {
-            perms += Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        return perms.distinct().toTypedArray()
-    }
 }

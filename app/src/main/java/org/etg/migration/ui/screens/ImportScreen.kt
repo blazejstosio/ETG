@@ -3,6 +3,7 @@ package org.etg.migration.ui.screens
 import org.etg.migration.data.archive.RestoreFinisher
 import androidx.compose.runtime.mutableIntStateOf
 import org.etg.migration.ui.components.RestorePreflightSheet
+import org.etg.migration.ui.components.runtimeForRestore
 import org.etg.migration.ui.ImportCandidates
 import org.etg.migration.ui.NO_BACKUP_FOUND
 import org.etg.migration.data.archive.BackupCandidate
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import org.etg.migration.data.integration.SinusChatBridge
+import org.etg.migration.ui.components.SinusRestoreCard
+import org.etg.migration.ui.components.SinusRestoreDialog
 import android.app.role.RoleManager
 import android.content.Intent
 import android.os.Build
@@ -112,6 +115,14 @@ fun ImportScreen(
             viewModel = viewModel,
             onDismiss = { viewModel.closeRestorePreflight() }
         )
+    }
+
+    val sinusBackups = remember(state.importResult, state.issueSession) {
+        if (state.importResult != null) SinusChatBridge.restoredBackups(context) else emptyList()
+    }
+    var sinusDialogDone by androidx.compose.runtime.saveable.rememberSaveable(state.importResult) { mutableStateOf(false) }
+    if (sinusBackups.isNotEmpty() && !sinusDialogDone && state.issueSession == null && !state.showRestorePreflight) {
+        SinusRestoreDialog(sinusBackups) { sinusDialogDone = true }
     }
 
     state.importCandidates?.let { found ->
@@ -317,14 +328,18 @@ fun ImportScreen(
                             )
                         }
 
-                        EtgButton(
-                            text = stringResource(R.string.action_grant_permission),
-                            onClick = { permLauncher.launch(PermissionHelper.allCoreRuntimePermissions()) },
-                            iconRes = R.drawable.ic_shield,
-                            tone = EtgTone.NEUTRAL,
-                            style = EtgButtonStyle.OUTLINE,
-                            size = EtgButtonSize.SMALL
-                        )
+                        val missingPermissions = state.importSelectedCategories.flatMap { runtimeForRestore(it) }
+                            .distinct().filter { !PermissionHelper.hasPermission(context, it) }
+                        if (missingPermissions.isNotEmpty()) {
+                            EtgButton(
+                                text = stringResource(R.string.action_grant_permission),
+                                onClick = { permLauncher.launch(missingPermissions.toTypedArray()) },
+                                iconRes = R.drawable.ic_shield,
+                                tone = EtgTone.NEUTRAL,
+                                style = EtgButtonStyle.OUTLINE,
+                                size = EtgButtonSize.SMALL
+                            )
+                        }
                     }
                 }
 
@@ -409,6 +424,11 @@ fun ImportScreen(
 
         val result = state.importResult
         if (result != null) {
+            item(key = "result_sinuschat") {
+                val backups = remember(result, state.issueSession) { SinusChatBridge.restoredBackups(context) }
+                if (backups.isNotEmpty()) SinusRestoreCard(backups)
+            }
+
             item(key = "result_summary") {
                 EtgCard(borderColor = g.verifiedEmerald.copy(alpha = 0.40f)) {
                     EtgCardHeader(
@@ -443,41 +463,6 @@ fun ImportScreen(
                             if (stat.notes.isNotBlank()) {
                                 Text(stat.notes, style = MaterialTheme.typography.bodySmall, color = g.textSecondary)
                             }
-                        }
-                    }
-                }
-            }
-
-            item(key = "result_sinuschat") {
-                val backups = remember(result, state.issueSession) { SinusChatBridge.restoredBackups(context) }
-                if (backups.isNotEmpty()) {
-                    val installed = SinusChatBridge.isInstalled(context)
-                    val notInstalledMsg = stringResource(R.string.sinus_restore_not_installed)
-                    EtgCard {
-                        EtgCardHeader(
-                            iconRes = R.drawable.ic_chat,
-                            tint = g.accentCyan,
-                            title = stringResource(R.string.sinus_restore_title)
-                        )
-                        Text(
-                            text = stringResource(if (installed) R.string.sinus_restore_desc else R.string.sinus_restore_not_installed),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (installed) g.textSecondary else g.warningAmber
-                        )
-                        backups.forEach { file ->
-                            EtgButton(
-                                text = stringResource(R.string.sinus_restore_button),
-                                onClick = {
-                                    if (!SinusChatBridge.isInstalled(context)) {
-                                        android.widget.Toast.makeText(context, notInstalledMsg, android.widget.Toast.LENGTH_LONG).show()
-                                    } else {
-                                        runCatching { context.startActivity(SinusChatBridge.restoreIntent(context, file)) }
-                                    }
-                                },
-                                iconRes = R.drawable.ic_chat,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(file.name, style = MonoTechnicalStyle, color = g.textTertiary)
                         }
                     }
                 }

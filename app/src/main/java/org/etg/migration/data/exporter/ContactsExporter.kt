@@ -3,8 +3,10 @@ package org.etg.migration.data.exporter
 import android.Manifest
 import android.content.ContentProviderOperation
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.media.RingtoneManager
+import android.net.Uri
 import android.provider.ContactsContract
 import kotlinx.serialization.encodeToString
 import org.etg.migration.codec.VCardCodec
@@ -15,6 +17,7 @@ import org.etg.migration.model.CategoryImportStat
 import org.etg.migration.model.CategoryScanInfo
 import org.etg.migration.model.CategoryStatus
 import org.etg.migration.model.ContactAddress
+import org.etg.migration.model.ContactDataRow
 import org.etg.migration.model.ContactEmail
 import org.etg.migration.model.ContactEvent
 import org.etg.migration.model.ContactPhone
@@ -25,6 +28,12 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 object ContactsExporter {
+    private val extraColumns = mapOf(
+        ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE to listOf("data1", "data2", "data3"),
+        ContactsContract.CommonDataKinds.Im.CONTENT_ITEM_TYPE to listOf("data1", "data2", "data3", "data5", "data6"),
+        ContactsContract.CommonDataKinds.Relation.CONTENT_ITEM_TYPE to listOf("data1", "data2", "data3"),
+        ContactsContract.CommonDataKinds.SipAddress.CONTENT_ITEM_TYPE to listOf("data1", "data2", "data3")
+    )
     fun scan(context: Context): CategoryScanInfo {
         if (!PermissionHelper.hasContactsRead(context)) {
             return CategoryScanInfo(
@@ -101,6 +110,7 @@ object ContactsExporter {
             val events = mutableListOf<ContactEvent>()
             val websites = linkedSetOf<String>()
             val groups = linkedSetOf<String>()
+            val extras = linkedSetOf<ContactDataRow>()
             var starred = false
             var sendToVoicemail = false
             var customRingtone: String? = null
@@ -244,6 +254,12 @@ object ContactsExporter {
                         val gid = c.getLong(d1)
                         groupNames[gid]?.let { contact.groups += it }
                     }
+                    else -> extraColumns[c.getString(mimeIdx)]?.let { columns ->
+                        val values = columns.mapNotNull { col ->
+                            c.getString(c.getColumnIndexOrThrow(col))?.takeIf { it.isNotBlank() }?.let { col to it }
+                        }.toMap()
+                        if ("data1" in values) contact.extras += ContactDataRow(c.getString(mimeIdx), values)
+                    }
                 }
             }
         }
@@ -291,7 +307,8 @@ object ContactsExporter {
                 photoBase64 = null,
                 starred = mc.starred,
                 sendToVoicemail = mc.sendToVoicemail,
-                customRingtone = mc.customRingtone?.let { SoundRefResolver.describe(context, it) }
+                customRingtone = mc.customRingtone?.let { SoundRefResolver.describe(context, it) },
+                extras = mc.extras.toList()
             )
             records += baseRecord
             vcardRecords += baseRecord.copy(photoBase64 = photoB64)
@@ -343,42 +360,9 @@ object ContactsExporter {
         }
 
         val cr = context.contentResolver
-        val existingSignatures = hashSetOf<String>()
-        if (PermissionHelper.hasContactsRead(context)) {
-            runCatching {
-                cr.query(
-                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    arrayOf(
-                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
-                        ContactsContract.CommonDataKinds.Phone.NUMBER
-                    ),
-                    null,
-                    null,
-                    null
-                )?.use { c ->
-                    val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
-                    val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    while (c.moveToNext()) {
-                        val n = normalizeName(c.getString(nameIdx).orEmpty())
-                        val p = normalizePhone(c.getString(numIdx).orEmpty())
-                        if (p.isNotEmpty()) existingSignatures += "$n|$p"
-                    }
-                }
-                cr.query(
-                    ContactsContract.Contacts.CONTENT_URI,
-                    arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
-                    null,
-                    null,
-                    null
-                )?.use { c ->
-                    val nameIdx = c.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
-                    while (c.moveToNext()) {
-                        val n = normalizeName(c.getString(nameIdx).orEmpty())
-                        if (n.isNotEmpty()) existingSignatures += "NAME|$n"
-                    }
-                }
-            }
-        }
+        val existing = readExisting(context)
+        val nameCounts = contacts.groupingBy { ContactMatcher.nameKey(it.displayName) }.eachCount()
+        val groupIds = hashMapOf<String, Long?>()
 
         var imported = 0
         var skipped = 0
@@ -389,17 +373,7 @@ object ContactsExporter {
         for ((index, contact) in contacts.withIndex()) {
             onItemProgress(index + 1, total, contact.displayName.ifBlank { "Contact #${index + 1}" })
 
-            val normName = normalizeName(contact.displayName)
-            val isDup = if (contact.phones.isNotEmpty()) {
-                contact.phones.any { phone ->
-                    val np = normalizePhone(phone.number)
-                    np.isNotEmpty() && existingSignatures.contains("$normName|$np")
-                }
-            } else {
-                normName.isNotEmpty() && existingSignatures.contains("NAME|$normName")
-            }
-
-            if (isDup) {
+            if (existing.alreadyThere(contact)) {
                 skipped++
                 continue
             }
@@ -412,6 +386,11 @@ object ContactsExporter {
             ops += ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
                 .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
                 .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                .apply {
+                    if ((nameCounts[ContactMatcher.nameKey(contact.displayName)] ?: 0) > 1) {
+                        withValue(ContactsContract.RawContacts.AGGREGATION_MODE, ContactsContract.RawContacts.AGGREGATION_MODE_DISABLED)
+                    }
+                }
                 .withValue(ContactsContract.RawContacts.STARRED, if (contact.starred) 1 else 0)
                 .withValue(ContactsContract.RawContacts.SEND_TO_VOICEMAIL, if (contact.sendToVoicemail) 1 else 0)
                 .apply { if (!ringtoneUri.isNullOrEmpty()) withValue(ContactsContract.RawContacts.CUSTOM_RINGTONE, ringtoneUri) }
@@ -473,6 +452,7 @@ object ContactsExporter {
                     .withValue(ContactsContract.CommonDataKinds.StructuredPostal.POSTCODE, adr.postalCode)
                     .withValue(ContactsContract.CommonDataKinds.StructuredPostal.COUNTRY, adr.country)
                     .withValue(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, adr.type)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredPostal.LABEL, adr.label)
                     .build()
             }
 
@@ -519,12 +499,34 @@ object ContactsExporter {
                     )
                     .withValue(ContactsContract.CommonDataKinds.Event.START_DATE, ev.startDate)
                     .withValue(ContactsContract.CommonDataKinds.Event.TYPE, ev.type)
+                    .withValue(ContactsContract.CommonDataKinds.Event.LABEL, ev.label)
+                    .build()
+            }
+
+            for (row in contact.extras) {
+                val columns = extraColumns[row.mimeType] ?: continue
+                ops += ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIndex)
+                    .withValue(ContactsContract.Data.MIMETYPE, row.mimeType)
+                    .apply { columns.forEach { col -> row.data[col]?.let { withValue(col, it) } } }
+                    .build()
+            }
+
+            for (group in contact.groups) {
+                val groupId = groupIds.getOrPut(group) { findOrCreateGroup(context, group) } ?: continue
+                ops += ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIndex)
+                    .withValue(
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE
+                    )
+                    .withValue(ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID, groupId)
                     .build()
             }
 
             val photoData = contact.photoPath?.let { photoResolver(it) }
                 ?: contact.photoBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
-            if (photoData != null && photoData.isNotEmpty() && photoData.size < 450_000) {
+            if (photoData != null && photoData.isNotEmpty() && photoData.size < INLINE_PHOTO_LIMIT) {
                 ops += ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIndex)
                     .withValue(
@@ -536,12 +538,10 @@ object ContactsExporter {
             }
 
             runCatching {
-                cr.applyBatch(ContactsContract.AUTHORITY, ops)
+                val results = cr.applyBatch(ContactsContract.AUTHORITY, ops)
                 imported++
-                if (normName.isNotEmpty()) existingSignatures += "NAME|$normName"
-                contact.phones.forEach {
-                    val np = normalizePhone(it.number)
-                    if (np.isNotEmpty()) existingSignatures += "$normName|$np"
+                if (photoData != null && photoData.size >= INLINE_PHOTO_LIMIT) {
+                    results.firstOrNull()?.uri?.let { writeLargePhoto(context, it, photoData) }
                 }
             }.onFailure {
                 failed++
@@ -562,10 +562,80 @@ object ContactsExporter {
         )
     }
 
-    private fun normalizeName(s: String): String = s.trim().lowercase()
+    private const val INLINE_PHOTO_LIMIT = 450_000
 
-    private fun normalizePhone(s: String): String {
-        val digits = s.filter { it.isDigit() }
-        return if (digits.length > 9) digits.takeLast(9) else digits
+    private fun writeLargePhoto(context: Context, rawContact: Uri, photo: ByteArray) {
+        runCatching {
+            val target = Uri.withAppendedPath(rawContact, ContactsContract.RawContacts.DisplayPhoto.CONTENT_DIRECTORY)
+            context.contentResolver.openAssetFileDescriptor(target, "rw")?.use { fd ->
+                fd.createOutputStream().use { it.write(photo) }
+            }
+        }
+    }
+
+    private fun findOrCreateGroup(context: Context, title: String): Long? = runCatching {
+        val cr = context.contentResolver
+        val known = cr.query(
+            ContactsContract.Groups.CONTENT_URI,
+            arrayOf(ContactsContract.Groups._ID),
+            "${ContactsContract.Groups.TITLE} = ? AND ${ContactsContract.Groups.DELETED} = 0 AND ${ContactsContract.Groups.ACCOUNT_NAME} IS NULL",
+            arrayOf(title),
+            null
+        )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        known ?: cr.insert(
+            ContactsContract.Groups.CONTENT_URI,
+            ContentValues().apply {
+                put(ContactsContract.Groups.TITLE, title)
+                put(ContactsContract.Groups.GROUP_VISIBLE, 1)
+            }
+        )?.let { ContentUris.parseId(it) }
+    }.getOrNull()
+
+    private fun readExisting(context: Context): ContactMatcher {
+        val matcher = ContactMatcher()
+        if (!PermissionHelper.hasContactsRead(context)) return matcher
+        val cr = context.contentResolver
+        runCatching {
+            cr.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+                null,
+                null,
+                null
+            )?.use { c -> while (c.moveToNext()) matcher.addName(c.getLong(0), c.getString(1).orEmpty()) }
+            cr.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA4
+                ),
+                null,
+                null,
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val mime = c.getString(1)
+                    val value = c.getString(2).orEmpty()
+                    when (mime) {
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> matcher.addName(id, value)
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.PHONE, value)
+                        ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.EMAIL, value)
+                        ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.ADDRESS, value)
+                        ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.WEBSITE, value)
+                        ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.EVENT, value)
+                        ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> matcher.addValue(id, ContactMatcher.Kind.NOTE, value)
+                        ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                            matcher.addValue(id, ContactMatcher.Kind.ORGANIZATION, value)
+                            matcher.addValue(id, ContactMatcher.Kind.JOB, c.getString(3).orEmpty())
+                        }
+                        in extraColumns -> matcher.addValue(id, ContactMatcher.Kind.EXTRA, value)
+                    }
+                }
+            }
+        }
+        return matcher
     }
 }

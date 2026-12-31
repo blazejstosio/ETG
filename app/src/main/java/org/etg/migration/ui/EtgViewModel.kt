@@ -44,15 +44,20 @@ import org.etg.migration.data.exporter.MessagesAndCallsExporter
 import org.etg.migration.data.exporter.SettingsExporter
 import org.etg.migration.data.exporter.WifiExporter
 import org.etg.migration.data.storage.StorageInspector
+import org.etg.migration.data.backup.AutoBackupFolder
+import org.etg.migration.data.backup.AutoBackupStore
+import org.etg.migration.data.backup.OutputFile
+import org.etg.migration.model.AutoBackupConfig
 import org.etg.migration.data.exporter.SelectableItem
 import org.etg.migration.data.exporter.SelectionCatalog
 import org.etg.migration.data.shizuku.ShizukuBridge
 import org.etg.migration.data.shizuku.RootBridge
 import org.etg.migration.data.shizuku.PrivilegedAccess
-import org.etg.migration.data.archive.SinkBrokenException
 import org.etg.migration.service.CrashReporter
 import org.etg.migration.service.EtgNotifications
-import org.etg.migration.service.FailureCause
+import org.etg.migration.service.AutoBackupRunner
+import org.etg.migration.service.AutoBackupScheduler
+import org.etg.migration.service.classifyFailure
 import org.etg.migration.service.OperationCenter
 import org.etg.migration.service.OperationKind
 import org.etg.migration.service.OperationOutcome
@@ -158,6 +163,7 @@ data class EtgUiState(
     val readinessItems: List<GrapheneReadinessItem> = emptyList(),
     val usbVolumes: List<StorageVolumeInfo> = emptyList(),
     val exportConfig: ExportConfig = ExportConfig(),
+    val passwordRepeat: String = "",
     val progress: OperationProgress = OperationProgress(),
     val statusBannerMessage: String? = null,
     val sinusPhase: SinusPhase = SinusPhase.IDLE,
@@ -208,7 +214,11 @@ data class EtgUiState(
     val movedDetail: MovedDetail? = null,
     val importCandidates: ImportCandidates? = null,
     val showRestorePreflight: Boolean = false,
-    val restoreFinishMode: Boolean = false
+    val restoreFinishMode: Boolean = false,
+    val autoBackup: AutoBackupConfig = AutoBackupConfig(),
+    val autoBackupHasPassword: Boolean = false,
+    val ntfyHasToken: Boolean = false,
+    val showAutoBackup: Boolean = false
 )
 
 data class ImportCandidates(
@@ -275,6 +285,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            AutoBackupStore.config.collect { config -> _uiState.update { it.copy(autoBackup = config) } }
+        }
+        AutoBackupScheduler.arm(appContext)
         refreshAllScans()
         refreshNetworkInterfaces()
     }
@@ -290,7 +304,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
             androidMode = prefs.getBoolean("android_mode", false),
             transferPort = port,
             receivePort = port.toString(),
-            checklistCompletedIds = checklist.toSet()
+            checklistCompletedIds = checklist.toSet(),
+            autoBackup = AutoBackupStore.load(appContext),
+            autoBackupHasPassword = AutoBackupStore.hasPassword(appContext),
+            ntfyHasToken = AutoBackupStore.hasNtfyToken(appContext)
         )
     }
 
@@ -477,6 +494,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEncryptionPassword(pw: String) {
         _uiState.update { it.copy(exportConfig = it.exportConfig.copy(encryptionPassword = pw)) }
+    }
+
+    fun setPasswordRepeat(pw: String) {
+        _uiState.update { it.copy(passwordRepeat = pw) }
     }
 
     fun addExtraSafFolder(treeUri: Uri) {
@@ -792,12 +813,6 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun consumeFirstLaunchPermissionAsk(): Boolean {
-        if (prefs.getBoolean("first_permission_ask_done", false)) return false
-        prefs.edit().putBoolean("first_permission_ask_done", true).apply()
-        return true
-    }
-
     fun readWifiPrivileged() {
         when (PrivilegedAccess.via(appContext)) {
             PrivilegedAccess.Via.SHIZUKU -> readWifiViaShizuku()
@@ -859,6 +874,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun retryFromReport() {
         val run = OperationCenter.run.value ?: return
         OperationCenter.hideStatus()
+        if (run.kind == OperationKind.AUTO_BACKUP) {
+            openAutoBackup()
+            return
+        }
         if (run.kind == OperationKind.RESTORE || run.kind == OperationKind.RESTORE_FINISH) {
             selectTab(EtgTab.IMPORT)
             openRestorePreflight(finishMode = true)
@@ -946,6 +965,51 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openAutoBackup() {
+        OperationCenter.hideStatus()
+        refreshSystemCapabilities()
+        _uiState.update { it.copy(selectedTab = EtgTab.EXPORT, showAutoBackup = true) }
+    }
+
+    fun closeAutoBackup() {
+        _uiState.update { it.copy(showAutoBackup = false) }
+    }
+
+    fun updateAutoBackup(change: (AutoBackupConfig) -> AutoBackupConfig) = AutoBackupScheduler.update(appContext, change)
+
+    fun setAutoBackupFolder(treeUri: Uri): Boolean {
+        if (!AutoBackupFolder.keepAccess(appContext, treeUri)) return false
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        val label = AutoBackupFolder.label(res, treeUri)
+        updateAutoBackup {
+            it.copy(treeUri = treeUri.toString(), folderLabel = label, onUsb = AutoBackupFolder.isOnUsb(treeUri))
+        }
+        return true
+    }
+
+    fun saveAutoBackupPassword(password: String): Boolean {
+        val saved = AutoBackupStore.savePassword(appContext, password)
+        _uiState.update { it.copy(autoBackupHasPassword = AutoBackupStore.hasPassword(appContext)) }
+        return saved
+    }
+
+    fun saveNtfyToken(token: String?) {
+        AutoBackupStore.saveNtfyToken(appContext, token)
+        _uiState.update { it.copy(ntfyHasToken = AutoBackupStore.hasNtfyToken(appContext)) }
+    }
+
+    fun runAutoBackupNow() {
+        closeAutoBackup()
+        AutoBackupRunner.requestStart(appContext, showStatus = true)
+    }
+
+    private fun blockedByAutoBackup(): Boolean {
+        if (!AutoBackupRunner.active) return false
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.ab_running_wait)) }
+        return true
+    }
+
     fun suggestedArchiveFileName(): String {
         val ts = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         val cfg = _uiState.value.exportConfig
@@ -969,14 +1033,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         val estBytes = estimatedSelectedBytes()
         val name = resolveDisplayName(uri) ?: uri.lastPathSegment ?: suggestedArchiveFileName()
         launchTrackedExport(OperationKind.EXPORT_FILE, name, cfg) {
-            val out = appContext.contentResolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Cannot open output file")
-            val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
-            try {
-                ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink -> runOrchestrator(cfg, sink, estBytes) }
-            } finally {
-                runCatching { out.close() }
-            }
+            writeSingleFile(uri, cfg, estBytes)
         }
     }
 
@@ -1001,21 +1058,45 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                 val folderName = targetName.trimEnd('/')
                 val backupDir = rootDir.createDirectory(folderName)
                     ?: throw IOException("Cannot create $folderName on USB")
-                UsbFolderArchiveSink(appContext, backupDir, pw, { operationCancelled.get() }).use { sink ->
-                    runOrchestrator(cfg, sink, estBytes)
+                try {
+                    UsbFolderArchiveSink(appContext, backupDir, pw, { operationCancelled.get() }).use { sink ->
+                        runOrchestrator(cfg, sink, estBytes)
+                    }
+                } catch (t: Throwable) {
+                    logUnfinishedRemoval(runCatching { backupDir.delete() }.getOrDefault(false))
+                    throw t
                 }
             } else {
                 val docFile = rootDir.createFile("application/octet-stream", targetName)
                     ?: throw IOException("Cannot create $targetName on USB")
-                val out = appContext.contentResolver.openOutputStream(docFile.uri)
-                    ?: throw IOException("Cannot open USB file stream")
-                try {
-                    ZipArchiveSink(out, pw, { operationCancelled.get() }).use { sink -> runOrchestrator(cfg, sink, estBytes) }
-                } finally {
-                    runCatching { out.close() }
-                }
+                writeSingleFile(docFile.uri, cfg, estBytes)
             }
         }
+    }
+
+    private fun writeSingleFile(uri: Uri, cfg: ExportConfig, estBytes: Long): ArchiveManifest {
+        val pw = if (cfg.encryptArchive) cfg.encryptionPassword else null
+        val output = OutputFile.of(appContext, uri)
+        val resolver = appContext.contentResolver
+        val out = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: resolver.openOutputStream(uri)
+            ?: throw IOException("Cannot open output file")
+        try {
+            try {
+                return ZipArchiveSink(out, pw, { operationCancelled.get() }, output).use { sink ->
+                    runOrchestrator(cfg, sink, estBytes)
+                }
+            } finally {
+                runCatching { out.close() }
+            }
+        } catch (t: Throwable) {
+            logUnfinishedRemoval(OutputFile.delete(appContext, uri))
+            throw t
+        }
+    }
+
+    private fun logUnfinishedRemoval(removed: Boolean) {
+        OperationCenter.log(if (removed) "Removed the unfinished backup" else "Could not remove the unfinished backup")
     }
 
     private fun runOrchestrator(
@@ -1046,6 +1127,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         cfg: ExportConfig,
         body: () -> ArchiveManifest
     ) {
+        if (blockedByAutoBackup()) return
         operationCancelled.set(false)
         activeJob?.cancel()
         OperationCenter.start(kind, destination, exportHeader(cfg), exportConfig = cfg)
@@ -1074,7 +1156,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
             OperationCenter.cancelled()
             _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.CANCELLED)) }
         } else {
-            OperationCenter.fail(t, classifyFailure(t, kind))
+            OperationCenter.fail(t, classifyFailure(appContext, t, kind == OperationKind.EXPORT_USB))
             _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.ERROR, errorMessage = t.message)) }
         }
     }
@@ -1085,24 +1167,6 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         OperationCenter.run.value?.let { EtgNotifications.postResult(appContext, it) }
         OperationCenter.showStatus()
         refreshSystemCapabilities()
-    }
-
-    private fun classifyFailure(t: Throwable, kind: OperationKind): FailureCause {
-        val chain = generateSequence(t) { it.cause }.take(8).toList()
-        val text = chain.joinToString(" | ") { "${it.javaClass.simpleName}: ${it.message}" }.lowercase(Locale.US)
-        if ("enospc" in text || "no space" in text) return FailureCause.NO_SPACE
-        if (chain.any { it is SecurityException }) return FailureCause.NO_PERMISSION
-        val ioBroken = chain.any { it is IOException }
-        if (kind == OperationKind.EXPORT_USB && ioBroken) {
-            val usbGone = runCatching { StorageInspector.listRemovableUsbVolumes(appContext).isEmpty() }.getOrDefault(false)
-            val usbHints = listOf("enodev", "enxio", "eio", "no such device", "input/output", "broken pipe", "epipe",
-                "enoent", "transport endpoint", "not connected", "ebadf", "bad file descriptor")
-            if (usbGone || usbHints.any { it in text }) return FailureCause.USB_REMOVED
-        }
-        if (chain.any { it is SinkBrokenException } || (ioBroken && ("enoent" in text || "not found" in text))) {
-            return FailureCause.DESTINATION_GONE
-        }
-        return FailureCause.UNKNOWN
     }
 
     fun launchTransferAsSender(linkMode: TransferLinkMode) {
@@ -1228,6 +1292,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startTransferSender() {
+        if (blockedByAutoBackup()) return
         val base = _uiState.value.exportConfig
         val cfg = base.copy(
             destinationMode = if (_uiState.value.transferLinkMode == TransferLinkMode.WIRED) {
@@ -1435,6 +1500,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun connectWifiDirectPeer(address: String) = wifiDirect.connectToPeer(address)
 
     private fun startReceive(candidates: List<Pair<String, Int>>, auth: ClientAuth, peerName: String) {
+        if (blockedByAutoBackup()) return
         val res = createLocalizedContext(appContext, _uiState.value.langPref)
         operationCancelled.set(false)
         receiveJob?.cancel()
@@ -1722,6 +1788,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
     fun finishPendingRestore() {
         val state = _uiState.value
         val previous = state.importResult ?: return
+        if (blockedByAutoBackup()) return
         val preview = state.importPreview
         val prevRun = OperationCenter.run.value
         val prevIssues = prevRun?.issues ?: previous.issues
@@ -1798,6 +1865,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         val source = state.importSource ?: return
         val preview = state.importPreview ?: return
         if (!preview.isUnlocked || state.importSelectedCategories.isEmpty()) return
+        if (blockedByAutoBackup()) return
 
         operationCancelled.set(false)
         activeJob?.cancel()
@@ -1825,7 +1893,8 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                         preview = preview,
                         password = pw,
                         selectedCategories = state.importSelectedCategories,
-                        onProgress = ::updateOperationProgress
+                        onProgress = ::updateOperationProgress,
+                        strings = localizedContext()
                     )
                     completeWifiAndApps(raw)
                 }
@@ -1998,6 +2067,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelActiveOperation() {
         operationCancelled.set(true)
+        AutoBackupRunner.cancel()
         OperationCenter.cancelled()
         exportIssuesDone?.complete(Unit)
         _uiState.update { it.copy(issueSession = null) }
@@ -2008,6 +2078,8 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(progress = OperationProgress(phase = OperationPhase.CANCELLED)) }
     }
 
+    private fun localizedContext(): Context = createLocalizedContext(appContext, _uiState.value.langPref)
+
     private fun validateConfigBeforeExport(cfg: ExportConfig): Boolean {
         if (cfg.selectedCategories.isEmpty()) {
             _uiState.update { it.copy(statusBannerMessage = "Select at least one category to export") }
@@ -2015,6 +2087,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cfg.encryptArchive && cfg.encryptionPassword.length < 4) {
             _uiState.update { it.copy(statusBannerMessage = "Encryption password must be at least 4 characters (or disable encryption)") }
+            return false
+        }
+        if (cfg.encryptArchive && cfg.encryptionPassword != _uiState.value.passwordRepeat) {
+            _uiState.update { it.copy(statusBannerMessage = localizedContext().getString(R.string.export_password_mismatch)) }
             return false
         }
         return true

@@ -23,6 +23,7 @@ import org.etg.migration.model.MmsPartRecord
 import org.etg.migration.model.MmsRecord
 import org.etg.migration.model.SmsMmsBackup
 import org.etg.migration.model.SmsRecord
+import java.io.File
 import java.io.StringWriter
 import java.nio.charset.StandardCharsets
 
@@ -30,6 +31,9 @@ object MessagesAndCallsExporter {
     private val MMS_ADDR_URI_TEMPLATE = "content://mms/%d/addr"
     private val MMS_PART_URI = Uri.parse("content://mms/part")
     const val BLOCKED_NUMBERS_PATH = "messages/blocked_numbers.json"
+    const val MESSAGES_PATH = "messages/sms_mms.json"
+    const val MMS_MEDIA_DIR = "messages/mms_media/"
+    private const val REAL_MMS = "(${Telephony.Mms.MESSAGE_TYPE} IS NULL OR ${Telephony.Mms.MESSAGE_TYPE} IN (128, 132))"
 
     fun scanSmsMms(context: Context): CategoryScanInfo {
         if (!PermissionHelper.hasSmsRead(context)) {
@@ -54,7 +58,7 @@ object MessagesAndCallsExporter {
             context.contentResolver.query(
                 Telephony.Mms.CONTENT_URI,
                 arrayOf(Telephony.Mms._ID),
-                null,
+                REAL_MMS,
                 null,
                 null
             )?.use { mmsCount = it.count }
@@ -247,9 +251,12 @@ object MessagesAndCallsExporter {
                     Telephony.Mms.DATE,
                     Telephony.Mms.MESSAGE_BOX,
                     Telephony.Mms.READ,
-                    Telephony.Mms.SUBJECT
+                    Telephony.Mms.SUBJECT,
+                    Telephony.Mms.SUBJECT_CHARSET,
+                    Telephony.Mms.DATE_SENT,
+                    Telephony.Mms.THREAD_ID
                 ),
-                null,
+                REAL_MMS,
                 null,
                 "${Telephony.Mms.DATE} ASC"
             )?.use { c ->
@@ -258,8 +265,16 @@ object MessagesAndCallsExporter {
                 val boxIdx = c.getColumnIndex(Telephony.Mms.MESSAGE_BOX)
                 val readIdx = c.getColumnIndex(Telephony.Mms.READ)
                 val subIdx = c.getColumnIndex(Telephony.Mms.SUBJECT)
+                val charsetIdx = c.getColumnIndex(Telephony.Mms.SUBJECT_CHARSET)
+                val sentIdx = c.getColumnIndex(Telephony.Mms.DATE_SENT)
+                val threadIdx = c.getColumnIndex(Telephony.Mms.THREAD_ID)
+                val total = c.count
+                val recipientsByThread = if (total > 0) readThreadRecipients(context) else emptyMap()
+                var count = 0
 
                 while (c.moveToNext()) {
+                    count++
+                    onItemProgress(count, total, "MMS")
                     val mmsId = c.getLong(idIdx)
                     val addresses = queryMmsAddresses(context, mmsId)
                     if (excludedAddresses.isNotEmpty() &&
@@ -273,7 +288,10 @@ object MessagesAndCallsExporter {
                         read = c.getInt(readIdx),
                         subject = if (subIdx >= 0) c.getString(subIdx) else null,
                         addresses = addresses,
-                        parts = parts
+                        parts = parts,
+                        recipients = recipientsByThread[c.getLong(threadIdx)].orEmpty(),
+                        subjectCharset = c.getInt(charsetIdx).takeIf { it > 0 } ?: 106,
+                        dateSentSec = c.getLong(sentIdx)
                     )
                 }
             }
@@ -281,13 +299,29 @@ object MessagesAndCallsExporter {
 
         val backup = SmsMmsBackup(sms = smsList, mms = mmsList)
         val jsonBytes = EtgJson.encodeToString(backup).toByteArray(StandardCharsets.UTF_8)
-        sink.writeBytes("messages/sms_mms.json", ExportCategory.MESSAGES_SMS_MMS, jsonBytes, compress = true)
+        sink.writeBytes(MESSAGES_PATH, ExportCategory.MESSAGES_SMS_MMS, jsonBytes, compress = true)
 
         val xmlBytes = serializeSmsBackupXml(smsList).toByteArray(StandardCharsets.UTF_8)
         sink.writeBytes("messages/sms_backup.xml", ExportCategory.MESSAGES_SMS_MMS, xmlBytes, compress = true)
 
         return smsList.size + mmsList.size
     }
+
+    private fun readThreadRecipients(context: Context): Map<Long, List<String>> = runCatching {
+        val cr = context.contentResolver
+        val addresses = hashMapOf<String, String>()
+        cr.query(Uri.parse("content://mms-sms/canonical-addresses"), arrayOf("_id", "address"), null, null, null)?.use { c ->
+            while (c.moveToNext()) c.getString(1)?.takeIf { it.isNotBlank() }?.let { addresses[c.getString(0)] = it }
+        }
+        val out = hashMapOf<Long, List<String>>()
+        val threads = Uri.parse("content://mms-sms/conversations").buildUpon().appendQueryParameter("simple", "true").build()
+        cr.query(threads, arrayOf("_id", "recipient_ids"), null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                out[c.getLong(0)] = c.getString(1).orEmpty().split(' ').mapNotNull { addresses[it] }
+            }
+        }
+        out
+    }.getOrDefault(emptyMap())
 
     private fun queryMmsAddresses(context: Context, mmsId: Long): List<MmsAddressRecord> {
         val list = mutableListOf<MmsAddressRecord>()
@@ -347,13 +381,13 @@ object MessagesAndCallsExporter {
                     val dataPath = if (dataIdx >= 0) c.getString(dataIdx) else null
                     val name = if (nameIdx >= 0) c.getString(nameIdx) else null
 
-                    if (ct == "application/smil") continue
+                    if (ct == MmsRestore.SMIL) continue
 
-                    if (ct.startsWith("text/") || dataPath == null) {
+                    if (text != null || dataPath == null) {
                         parts += MmsPartRecord(contentType = ct, text = text, fileName = name)
                     } else {
                         val safeName = (name ?: "part_$partId").replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        val archivePath = "messages/mms_media/${mmsId}_${partId}_$safeName"
+                        val archivePath = "$MMS_MEDIA_DIR${mmsId}_${partId}_$safeName"
                         val partUri = Uri.withAppendedPath(MMS_PART_URI, partId.toString())
                         val copied = runCatching {
                             cr.openInputStream(partUri)?.use { input ->
@@ -456,6 +490,7 @@ object MessagesAndCallsExporter {
     fun importSmsMms(
         context: Context,
         jsonBytes: ByteArray?,
+        attachment: (String) -> File?,
         onItemProgress: (processed: Int, total: Int, label: String) -> Unit
     ): Pair<CategoryImportStat, Boolean> {
         if (jsonBytes == null) {
@@ -467,10 +502,14 @@ object MessagesAndCallsExporter {
             return CategoryImportStat(ExportCategory.MESSAGES_SMS_MMS, notes = "Invalid SMS JSON") to false
         }
 
+        if (backup.sms.isEmpty() && backup.mms.isEmpty()) {
+            return CategoryImportStat(ExportCategory.MESSAGES_SMS_MMS) to false
+        }
+
         if (!PermissionHelper.isDefaultSmsApp(context)) {
             return CategoryImportStat(
                 category = ExportCategory.MESSAGES_SMS_MMS,
-                notes = "Temporary default SMS role required to insert ${backup.sms.size} SMS messages"
+                notes = "Temporary default SMS role required to insert ${backup.sms.size} SMS and ${backup.mms.size} MMS messages"
             ) to true
         }
 
@@ -479,7 +518,7 @@ object MessagesAndCallsExporter {
         runCatching {
             cr.query(
                 Telephony.Sms.CONTENT_URI,
-                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.DATE, Telephony.Sms.TYPE),
+                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.BODY),
                 null,
                 null,
                 null
@@ -487,8 +526,9 @@ object MessagesAndCallsExporter {
                 val aIdx = c.getColumnIndex(Telephony.Sms.ADDRESS)
                 val dIdx = c.getColumnIndex(Telephony.Sms.DATE)
                 val tIdx = c.getColumnIndex(Telephony.Sms.TYPE)
+                val bIdx = c.getColumnIndex(Telephony.Sms.BODY)
                 while (c.moveToNext()) {
-                    existing += "${c.getString(aIdx).orEmpty()}|${c.getLong(dIdx)}|${c.getInt(tIdx)}"
+                    existing += smsKey(c.getString(aIdx).orEmpty(), c.getLong(dIdx), c.getInt(tIdx), c.getString(bIdx).orEmpty())
                 }
             }
         }
@@ -496,13 +536,14 @@ object MessagesAndCallsExporter {
         var imported = 0
         var skipped = 0
         var failed = 0
-        val total = backup.sms.size
+        val total = backup.sms.size + backup.mms.size
 
         for ((index, sms) in backup.sms.withIndex()) {
-            if ((index + 1) % 20 == 0 || index + 1 == total) {
+            if ((index + 1) % 20 == 0 || index + 1 == backup.sms.size) {
                 onItemProgress(index + 1, total, "SMS: ${sms.address}")
             }
-            val key = "${sms.address}|${sms.dateMs}|${sms.type}"
+            val type = MmsRestore.safeSmsType(sms.type)
+            val key = smsKey(sms.address, sms.dateMs, type, sms.body)
             if (existing.contains(key)) {
                 skipped++
                 continue
@@ -512,7 +553,7 @@ object MessagesAndCallsExporter {
                 put(Telephony.Sms.BODY, sms.body)
                 put(Telephony.Sms.DATE, sms.dateMs)
                 if (sms.dateSentMs > 0L) put(Telephony.Sms.DATE_SENT, sms.dateSentMs)
-                put(Telephony.Sms.TYPE, sms.type)
+                put(Telephony.Sms.TYPE, type)
                 put(Telephony.Sms.READ, sms.read)
                 put(Telephony.Sms.SEEN, sms.seen)
                 if (!sms.subject.isNullOrBlank()) put(Telephony.Sms.SUBJECT, sms.subject)
@@ -536,16 +577,28 @@ object MessagesAndCallsExporter {
             }
         }
 
+        if (backup.mms.isNotEmpty()) {
+            val restore = MmsRestore(context, backup.mms, attachment)
+            backup.mms.forEachIndexed { i, mms ->
+                onItemProgress(backup.sms.size + i + 1, total, "MMS")
+                when (restore.restore(mms)) {
+                    MmsRestore.Result.RESTORED -> imported++
+                    MmsRestore.Result.SKIPPED -> skipped++
+                    MmsRestore.Result.FAILED -> failed++
+                }
+            }
+        }
+
         return CategoryImportStat(
             category = ExportCategory.MESSAGES_SMS_MMS,
             importedCount = imported,
             skippedDuplicates = skipped,
             failedCount = failed,
-            notes = if (backup.mms.isNotEmpty()) {
-                "SMS restored; ${backup.mms.size} MMS records archived with attachments under messages/mms_media/"
-            } else ""
+            notes = if (backup.mms.isNotEmpty()) "SMS: ${backup.sms.size} · MMS: ${backup.mms.size}" else ""
         ) to false
     }
+
+    private fun smsKey(address: String, dateMs: Long, type: Int, body: String) = "$address|$dateMs|$type|$body"
 
     fun importCallLog(
         context: Context,

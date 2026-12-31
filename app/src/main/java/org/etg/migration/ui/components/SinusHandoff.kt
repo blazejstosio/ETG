@@ -243,6 +243,75 @@ private fun HandoffLine(active: Boolean, ready: Boolean) {
     }
 }
 
+fun openSinusRestore(context: android.content.Context, file: java.io.File, notInstalledMsg: String) {
+    if (!SinusChatBridge.isInstalled(context)) {
+        android.widget.Toast.makeText(context, notInstalledMsg, android.widget.Toast.LENGTH_LONG).show()
+    } else {
+        runCatching { context.startActivity(SinusChatBridge.restoreIntent(context, file)) }
+    }
+}
+
+@Composable
+fun SinusRestoreCard(backups: List<java.io.File>) {
+    val g = LocalGrapheneColors.current
+    val context = LocalContext.current
+    val file = backups.firstOrNull() ?: return
+    val installed = remember(backups) { SinusChatBridge.isInstalled(context) }
+    val notInstalledMsg = stringResource(R.string.sinus_restore_not_installed)
+    org.etg.migration.ui.theme.EtgCard(borderColor = g.accentCyan.copy(alpha = 0.45f)) {
+        HandoffLine(active = false, ready = true)
+        Text(stringResource(R.string.sinus_restore_ready_title), style = MaterialTheme.typography.titleMedium, color = g.textPrimary)
+        Text(
+            text = stringResource(if (installed) R.string.sinus_restore_desc else R.string.sinus_restore_install_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (installed) g.textSecondary else g.warningAmber
+        )
+        EtgButton(
+            text = stringResource(R.string.sinus_restore_button),
+            onClick = { openSinusRestore(context, file, notInstalledMsg) },
+            iconRes = R.drawable.ic_chat,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            listOf(file.name, FormatUtils.formatBytes(file.length())).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = g.textTertiary
+        )
+    }
+}
+
+@Composable
+fun SinusRestoreDialog(backups: List<java.io.File>, onDismiss: () -> Unit) {
+    val g = LocalGrapheneColors.current
+    val context = LocalContext.current
+    val file = backups.firstOrNull() ?: return
+    val installed = remember(backups) { SinusChatBridge.isInstalled(context) }
+    val notInstalledMsg = stringResource(R.string.sinus_restore_not_installed)
+    org.etg.migration.ui.theme.EtgDialog(onDismissRequest = onDismiss) {
+        HandoffLine(active = false, ready = true)
+        Text(stringResource(R.string.sinus_restore_ready_title), style = MaterialTheme.typography.titleLarge, color = g.textPrimary)
+        Text(
+            text = stringResource(if (installed) R.string.sinus_restore_desc else R.string.sinus_restore_install_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = g.textSecondary
+        )
+        if (installed) {
+            EtgButton(
+                text = stringResource(R.string.sinus_restore_button),
+                onClick = { onDismiss(); openSinusRestore(context, file, notInstalledMsg) },
+                iconRes = R.drawable.ic_chat,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        EtgButton(
+            text = stringResource(R.string.sinus_restore_later),
+            onClick = onDismiss,
+            style = EtgButtonStyle.TONAL,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
 @Composable
 private fun AppBubble(content: @Composable () -> Unit) {
     val g = LocalGrapheneColors.current

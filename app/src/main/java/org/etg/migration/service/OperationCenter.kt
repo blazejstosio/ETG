@@ -25,7 +25,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-enum class OperationKind { EXPORT_FILE, EXPORT_USB, RESTORE, RESTORE_FINISH }
+enum class OperationKind { EXPORT_FILE, EXPORT_USB, AUTO_BACKUP, RESTORE, RESTORE_FINISH }
 
 enum class OperationOutcome { RUNNING, SUCCESS, PARTIAL, FAILED, CANCELLED }
 
@@ -61,7 +61,7 @@ data class OperationRun(
     val pendingItems: Map<ExportCategory, List<String>> = emptyMap()
 ) {
     val isRunning: Boolean get() = outcome == OperationOutcome.RUNNING
-    val isExport: Boolean get() = kind == OperationKind.EXPORT_FILE || kind == OperationKind.EXPORT_USB
+    val isExport: Boolean get() = kind == OperationKind.EXPORT_FILE || kind == OperationKind.EXPORT_USB || kind == OperationKind.AUTO_BACKUP
     val pendingTotal: Int get() = categories.sumOf { it.pending }
 
     fun durationMs(now: Long = System.currentTimeMillis()): Long =

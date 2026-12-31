@@ -1,5 +1,6 @@
 package org.etg.migration.data.archive
 
+import org.etg.migration.R
 import org.etg.migration.data.integration.SinusChatBridge
 import java.util.zip.ZipException
 import org.etg.migration.model.IssuePhase
@@ -213,7 +214,8 @@ object EtgArchiveReader {
         selectedCategories: Set<ExportCategory>,
         onProgress: (OperationProgress) -> Unit,
 
-        onlyPaths: Set<String>? = null
+        onlyPaths: Set<String>? = null,
+        strings: Context = context
     ): ImportResult {
         val tempMetaDir = File(context.cacheDir, "etg_restore_tmp/${UUID.randomUUID()}").apply { mkdirs() }
         val extractedApksBaseDir = File(context.filesDir, "etg_extracted_apks").apply {
@@ -225,12 +227,18 @@ object EtgArchiveReader {
         val manifest = preview.manifest
         val mediaByArchivePath = manifest?.mediaIndex?.associateBy { it.archivePath }.orEmpty()
         val expectedShaByPath = manifest?.entries?.associate { it.path to it.sha256 }.orEmpty()
+        val sizeByPath = manifest?.entries?.associate { it.path to it.sizeBytes }.orEmpty()
         val aliases = manifest?.entryAliases.orEmpty()
         val brokenEntries = manifest?.failedEntries.orEmpty().toSet()
         val totals = manifest?.mediaIndex.orEmpty().groupingBy { it.category }.eachCount()
         val stats = mutableListOf<CategoryImportStat>()
         val issues = mutableListOf<TransferIssue>()
-        fun wanted(path: String) = onlyPaths == null || path in onlyPaths
+        fun ownerOf(path: String) = when {
+            path.startsWith(MessagesAndCallsExporter.MMS_MEDIA_DIR) -> MessagesAndCallsExporter.MESSAGES_PATH
+            path.startsWith("contacts/photos/") -> "contacts/contacts.json"
+            else -> path
+        }
+        fun wanted(path: String) = onlyPaths == null || path in onlyPaths || ownerOf(path) in onlyPaths
         fun issue(
             category: ExportCategory?,
             name: String,
@@ -259,6 +267,14 @@ object EtgArchiveReader {
         var photosSuccess = 0
         val skippedByCategory = mutableMapOf<ExportCategory, Int>()
         fun skippedOf(category: ExportCategory) = skippedByCategory[category] ?: 0
+        val renamedByCategory = mutableMapOf<ExportCategory, Int>()
+        fun fileStat(category: ExportCategory, ok: Int, failed: Int) = CategoryImportStat(
+            category = category,
+            importedCount = ok - skippedOf(category),
+            skippedDuplicates = skippedOf(category),
+            failedCount = failed,
+            notes = renamedByCategory[category]?.let { strings.getString(R.string.import_kept_both, it) }.orEmpty()
+        )
         var photosFail = 0
         var audioSuccess = 0
         var audioFail = 0
@@ -329,7 +345,8 @@ object EtgArchiveReader {
                 when {
                     cleanPath.startsWith("contacts/") ||
                         cleanPath.startsWith("calendar/") ||
-                        cleanPath == "messages/sms_mms.json" ||
+                        cleanPath == MessagesAndCallsExporter.MESSAGES_PATH ||
+                        (cleanPath.startsWith(MessagesAndCallsExporter.MMS_MEDIA_DIR) && !cleanPath.contains("..")) ||
                         cleanPath == MessagesAndCallsExporter.BLOCKED_NUMBERS_PATH ||
                         cleanPath == "calls/call_log.json" ||
                         cleanPath == "settings/system_settings.json" ||
@@ -342,7 +359,7 @@ object EtgArchiveReader {
                         if (expSha != null && !expSha.equals(actualSha, ignoreCase = true)) {
                             hashMismatches++
                             outFile.delete()
-                            issue(category, cleanPath.substringAfterLast('/'), cleanPath, IssueReason.CORRUPTED, "SHA-256", cleanPath)
+                            issue(category, cleanPath.substringAfterLast('/'), cleanPath, IssueReason.CORRUPTED, "SHA-256", ownerOf(cleanPath))
                         }
                     }
 
@@ -365,28 +382,38 @@ object EtgArchiveReader {
 
                     mediaByArchivePath.containsKey(cleanPath) -> {
                         val mediaEntry = mediaByArchivePath.getValue(cleanPath)
+                        val expSha = expectedShaByPath[cleanPath]?.takeIf { it.isNotBlank() }
+                        val sizeBytes = sizeByPath[cleanPath] ?: mediaEntry.sizeBytes
                         val result = if (mediaEntry.category == ExportCategory.CHAT_BACKUPS && SinusChatBridge.isBackup(mediaEntry.fileName)) {
                             val kept = SinusChatBridge.handoffFile(context, mediaEntry.fileName)
                             val sha = kept.outputStream().use { copyWithSha256(rawStream, it) }
-                            val expSha = expectedShaByPath[cleanPath]
                             if (expSha != null && !expSha.equals(sha, ignoreCase = true)) {
                                 kept.delete()
                                 hashMismatches++
                                 issue(mediaEntry.category, mediaEntry.fileName, mediaEntry.relativePath, IssueReason.CORRUPTED, "SHA-256", cleanPath)
                                 return
                             }
-                            kept.inputStream().use { MediaAndFilesExporter.restoreMediaOrFileEntry(context, mediaEntry, it) }
+                            kept.inputStream().use {
+                                MediaAndFilesExporter.restoreMediaOrFileEntry(
+                                    context, mediaEntry, it, MediaAndFilesExporter.RestoreSource(sizeBytes, expSha)
+                                )
+                            }
                         } else {
-                            val expSha = expectedShaByPath[cleanPath]?.takeIf { it.isNotBlank() }
                             val md = expSha?.let { MessageDigest.getInstance("SHA-256") }
                             val input = if (md != null) DigestInputStream(rawStream, md) else rawStream
-                            MediaAndFilesExporter.restoreMediaOrFileEntry(context, mediaEntry, input) {
-                                md == null || Sha256Helper.toHex(md.digest()).equals(expSha, ignoreCase = true)
-                            }
+                            MediaAndFilesExporter.restoreMediaOrFileEntry(
+                                context, mediaEntry, input,
+                                MediaAndFilesExporter.RestoreSource(sizeBytes, expSha) {
+                                    md == null || Sha256Helper.toHex(md.digest()).equals(expSha, ignoreCase = true)
+                                }
+                            )
                         }
                         val ok = result.ok
                         if (result == MediaAndFilesExporter.RestoreResult.SKIPPED) {
                             skippedByCategory.merge(mediaEntry.category, 1, Int::plus)
+                        }
+                        if (result == MediaAndFilesExporter.RestoreResult.RENAMED) {
+                            renamedByCategory.merge(mediaEntry.category, 1, Int::plus)
                         }
                         if (result == MediaAndFilesExporter.RestoreResult.CORRUPTED) {
                             hashMismatches++
@@ -466,19 +493,19 @@ object EtgArchiveReader {
             }
 
             if (ExportCategory.PHOTOS_VIDEOS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.PHOTOS_VIDEOS, photosSuccess - skippedOf(ExportCategory.PHOTOS_VIDEOS), skippedOf(ExportCategory.PHOTOS_VIDEOS), photosFail)
+                stats += fileStat(ExportCategory.PHOTOS_VIDEOS, photosSuccess, photosFail)
             }
             if (ExportCategory.AUDIO_RINGTONES in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.AUDIO_RINGTONES, audioSuccess - skippedOf(ExportCategory.AUDIO_RINGTONES), skippedOf(ExportCategory.AUDIO_RINGTONES), audioFail)
+                stats += fileStat(ExportCategory.AUDIO_RINGTONES, audioSuccess, audioFail)
             }
             if (ExportCategory.DOCUMENTS_DOWNLOADS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.DOCUMENTS_DOWNLOADS, docsSuccess - skippedOf(ExportCategory.DOCUMENTS_DOWNLOADS), skippedOf(ExportCategory.DOCUMENTS_DOWNLOADS), docsFail)
+                stats += fileStat(ExportCategory.DOCUMENTS_DOWNLOADS, docsSuccess, docsFail)
             }
             if (ExportCategory.VAULT_KEYS_2FA in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.VAULT_KEYS_2FA, vaultSuccess - skippedOf(ExportCategory.VAULT_KEYS_2FA), skippedOf(ExportCategory.VAULT_KEYS_2FA), vaultFail)
+                stats += fileStat(ExportCategory.VAULT_KEYS_2FA, vaultSuccess, vaultFail)
             }
             if (ExportCategory.CHAT_BACKUPS in selectedCategories) {
-                stats += CategoryImportStat(ExportCategory.CHAT_BACKUPS, chatsSuccess - skippedOf(ExportCategory.CHAT_BACKUPS), skippedOf(ExportCategory.CHAT_BACKUPS), chatsFail)
+                stats += fileStat(ExportCategory.CHAT_BACKUPS, chatsSuccess, chatsFail)
             }
 
             if (ExportCategory.CONTACTS in selectedCategories && (wanted("contacts/contacts.json") || wanted("contacts/contacts.vcf"))) {
@@ -504,7 +531,9 @@ object EtgArchiveReader {
             var needsSmsRole = false
             if (ExportCategory.MESSAGES_SMS_MMS in selectedCategories && wanted("messages/sms_mms.json")) {
                 val jsonBytes = File(tempMetaDir, "messages/sms_mms.json").takeIf { it.exists() }?.readBytes()
-                val (smsStat, needRole) = MessagesAndCallsExporter.importSmsMms(context, jsonBytes) { p, t, lbl ->
+                val (smsStat, needRole) = MessagesAndCallsExporter.importSmsMms(
+                    context, jsonBytes, attachment = { path -> File(tempMetaDir, path).takeIf { it.isFile && ".." !in path } }
+                ) { p, t, lbl ->
                     onProgress(OperationProgress(OperationPhase.IMPORTING, ExportCategory.MESSAGES_SMS_MMS, lbl, p, t))
                 }
                 needsSmsRole = needRole

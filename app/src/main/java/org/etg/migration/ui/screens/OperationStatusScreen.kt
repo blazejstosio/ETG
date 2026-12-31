@@ -143,6 +143,7 @@ fun OperationStatusScreen(
         when (run.kind) {
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
+            OperationKind.AUTO_BACKUP -> R.string.st_kind_auto_backup
             OperationKind.RESTORE -> R.string.st_kind_restore
             OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }

@@ -12,6 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 import org.etg.migration.MainActivity
 import org.etg.migration.R
 import org.etg.migration.data.PermissionHelper
+import org.etg.migration.model.AutoBackupConfig
+import org.etg.migration.model.AutoBackupProblem
+import org.etg.migration.ui.screens.messageRes
 import org.etg.migration.ui.screens.uiMeta
 import org.etg.migration.ui.theme.EtgLanguagePreference
 import org.etg.migration.ui.theme.FormatUtils
@@ -22,6 +25,9 @@ object EtgNotifications {
     const val CHANNEL_RESULT = "etg_result_channel"
     const val RESULT_ID = 47822
     const val ACTION_OPEN_STATUS = "org.etg.migration.action.OPEN_STATUS"
+    const val ACTION_OPEN_AUTO_BACKUP = "org.etg.migration.action.OPEN_AUTO_BACKUP"
+    private const val CHANNEL_REMINDER = "etg_backup_reminder_channel"
+    private const val REMINDER_ID = 47823
 
     fun localized(context: Context): Context {
         val raw = context.getSharedPreferences("etg_prefs", Context.MODE_PRIVATE)
@@ -41,6 +47,9 @@ object EtgNotifications {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_RESULT, res.getString(R.string.nt_channel_result), NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_REMINDER, res.getString(R.string.nt_channel_reminder), NotificationManager.IMPORTANCE_DEFAULT)
         )
     }
 
@@ -65,6 +74,7 @@ object EtgNotifications {
         when (kind) {
             OperationKind.EXPORT_FILE -> R.string.st_kind_export_file
             OperationKind.EXPORT_USB -> R.string.st_kind_export_usb
+            OperationKind.AUTO_BACKUP -> R.string.st_kind_auto_backup
             OperationKind.RESTORE -> R.string.st_kind_restore
             OperationKind.RESTORE_FINISH -> R.string.st_kind_restore_finish
         }
@@ -121,25 +131,31 @@ object EtgNotifications {
         notifySafely(context, TransferForegroundService.NOTIFICATION_ID, progress(context, run))
     }
 
+    fun resultTitle(res: Context, run: OperationRun): String = res.getString(
+        when (run.outcome) {
+            OperationOutcome.SUCCESS -> R.string.nt_done_title
+            OperationOutcome.PARTIAL -> R.string.nt_partial_title
+            else -> R.string.nt_failed_title
+        },
+        kindLabel(res, run.kind)
+    )
+
     fun postResult(context: Context, run: OperationRun) {
         if (run.isRunning || run.outcome == OperationOutcome.CANCELLED) return
         ensureChannels(context)
         val res = localized(context)
-        val kind = kindLabel(res, run.kind)
+        val title = resultTitle(res, run)
         val duration = FormatUtils.formatEta(run.durationMs() / 1000L)
-        val (title, text, icon) = when (run.outcome) {
-            OperationOutcome.SUCCESS -> Triple(
-                res.getString(R.string.nt_done_title, kind),
+        val (text, icon) = when (run.outcome) {
+            OperationOutcome.SUCCESS -> Pair(
                 res.getString(R.string.nt_done_text, run.totalItems, FormatUtils.formatBytes(run.totalBytes), duration),
                 android.R.drawable.stat_sys_upload_done
             )
-            OperationOutcome.PARTIAL -> Triple(
-                res.getString(R.string.nt_partial_title, kind),
+            OperationOutcome.PARTIAL -> Pair(
                 res.getString(R.string.nt_partial_text, run.issues.size.coerceAtLeast(run.categories.sumOf { it.failed }) + run.pendingTotal),
                 android.R.drawable.stat_sys_warning
             )
-            else -> Triple(
-                res.getString(R.string.nt_failed_title, kind),
+            else -> Pair(
                 failureTitle(res, run.failureCause) + " – " + res.getString(R.string.nt_tap_details),
                 android.R.drawable.stat_notify_error
             )
@@ -154,6 +170,56 @@ object EtgNotifications {
             .setCategory(if (run.outcome == OperationOutcome.FAILED) NotificationCompat.CATEGORY_ERROR else NotificationCompat.CATEGORY_STATUS)
             .build()
         notifySafely(context, RESULT_ID, n)
+    }
+
+    fun postReminder(context: Context, config: AutoBackupConfig, problem: AutoBackupProblem?) {
+        ensureChannels(context)
+        val res = localized(context)
+        val last = if (config.lastBackupAtMs > 0L) {
+            res.getString(R.string.ab_last_backup, FormatUtils.formatMoment(config.lastBackupAtMs, res.resources.configuration.locales[0]))
+        } else res.getString(R.string.ab_never)
+        val text = if (problem == null) {
+            res.getString(R.string.ab_saves_to, config.folderLabel) + "\n" + last
+        } else res.getString(problem.messageRes(), config.folderLabel)
+        val open = PendingIntent.getActivity(
+            context,
+            2,
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN_AUTO_BACKUP)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_REMINDER)
+            .setSmallIcon(R.drawable.ic_schedule)
+            .setContentTitle(res.getString(R.string.ab_reminder_title))
+            .setContentText(text.substringBefore('\n'))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        if (problem == null || problem == AutoBackupProblem.USB_MISSING || problem == AutoBackupProblem.BUSY) {
+            val backup = PendingIntent.getForegroundService(
+                context,
+                3,
+                TransferForegroundService.autoBackupIntent(context, false),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, res.getString(R.string.ab_backup_now), backup)
+        }
+        if (config.enabled) {
+            val snooze = PendingIntent.getBroadcast(
+                context,
+                4,
+                Intent(context, AutoBackupReceiver::class.java).setAction(AutoBackupScheduler.ACTION_SNOOZE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, res.getString(R.string.ab_snooze), snooze)
+        }
+        notifySafely(context, REMINDER_ID, builder.build())
+    }
+
+    fun cancelReminder(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(REMINDER_ID) }
     }
 
     fun cancelResult(context: Context) {

@@ -540,6 +540,12 @@ object FormatUtils {
         return "%.2f GB".format(gb)
     }
 
+    fun formatMoment(ms: Long, locale: java.util.Locale): String {
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEdMMMHHmm")
+        return java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
+    }
+
     fun formatSpeed(bytesPerSec: Long): String =
         if (bytesPerSec <= 0L) "0 KB/s" else "${formatBytes(bytesPerSec)}/s"
 

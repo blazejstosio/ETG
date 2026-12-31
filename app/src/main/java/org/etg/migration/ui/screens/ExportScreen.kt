@@ -66,6 +66,8 @@ import org.etg.migration.data.storage.StorageInspector
 import org.etg.migration.model.CategoryScanInfo
 import org.etg.migration.model.CategoryStatus
 import org.etg.migration.data.shizuku.ShizukuBridge
+import org.etg.migration.ui.components.AutoBackupCard
+import org.etg.migration.ui.components.AutoBackupSheet
 import org.etg.migration.ui.components.PreflightSheet
 import org.etg.migration.ui.components.maskSecret
 import org.etg.migration.data.exporter.SelectableItem
@@ -94,6 +96,7 @@ import org.etg.migration.ui.theme.EtgDivider
 import org.etg.migration.ui.theme.EtgIconButton
 import org.etg.migration.ui.theme.EtgInsetPanel
 import org.etg.migration.ui.theme.EtgPasswordField
+import org.etg.migration.ui.theme.PasswordRepeatField
 import org.etg.migration.ui.theme.EtgProgressBar
 import org.etg.migration.ui.theme.EtgScreenHeader
 import org.etg.migration.ui.theme.EtgSwitchRow
@@ -154,12 +157,6 @@ fun ExportScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.refreshAllScans()
-    }
-
-    LaunchedEffect(Unit) {
-        if (viewModel.consumeFirstLaunchPermissionAsk()) {
-            permLauncher.launch(PermissionHelper.allCoreRuntimePermissions())
-        }
     }
 
     val createSafFileLauncher = rememberLauncherForActivityResult(
@@ -236,7 +233,11 @@ fun ExportScreen(
     val totalEstBytes = state.exportConfig.selectedCategories.sumOf {
         state.scanInfos[it]?.estimatedBytes ?: 0L
     }
-    val needsPermissionsAny = state.scanInfos.values.any { it.status == CategoryStatus.NEEDS_PERMISSION }
+    val missingPermissions = remember(state.scanInfos, state.exportConfig.selectedCategories, state.exportConfig.includeVideos) {
+        PermissionHelper.missingForExport(context, state.exportConfig.selectedCategories, state.exportConfig.includeVideos)
+    }
+    val missingAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !state.hasAllFilesAccess &&
+        state.exportConfig.selectedCategories.any { PermissionHelper.needsAllFilesAccess(it) }
     val selectionFraction = if (totalCategories > 0) selectedCount.toFloat() / totalCategories.toFloat() else 0f
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -356,7 +357,7 @@ fun ExportScreen(
                 }
             }
 
-            if (needsPermissionsAny || !state.hasAllFilesAccess) {
+            if (missingPermissions.isNotEmpty() || missingAllFiles) {
                 item(key = "permission_banner") {
                     EtgBanner(
                         tone = EtgTone.WARNING,
@@ -367,15 +368,17 @@ fun ExportScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            EtgButton(
-                                text = stringResource(R.string.action_grant_permission),
-                                onClick = { permLauncher.launch(PermissionHelper.allCoreRuntimePermissions()) },
-                                tone = EtgTone.WARNING,
-                                style = EtgButtonStyle.TONAL,
-                                size = EtgButtonSize.SMALL,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (!state.hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            if (missingPermissions.isNotEmpty()) {
+                                EtgButton(
+                                    text = stringResource(R.string.action_grant_permission),
+                                    onClick = { permLauncher.launch(missingPermissions.toTypedArray()) },
+                                    tone = EtgTone.WARNING,
+                                    style = EtgButtonStyle.TONAL,
+                                    size = EtgButtonSize.SMALL,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (missingAllFiles) {
                                 EtgButton(
                                     text = stringResource(R.string.action_grant_all_files),
                                     onClick = { openAllFilesAccessSettings() },
@@ -388,6 +391,10 @@ fun ExportScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "auto_backup") {
+                AutoBackupCard(config = state.autoBackup, onOpen = { viewModel.openAutoBackup() })
             }
 
             item(key = "categories_header") {
@@ -521,6 +528,11 @@ fun ExportScreen(
                                 placeholder = stringResource(R.string.export_password_hint)
                             )
                             PasswordStrengthBar(password = state.exportConfig.encryptionPassword)
+                            PasswordRepeatField(
+                                password = state.exportConfig.encryptionPassword,
+                                repeat = state.passwordRepeat,
+                                onRepeatChange = { viewModel.setPasswordRepeat(it) }
+                            )
                         }
                     }
                 }
@@ -549,6 +561,8 @@ fun ExportScreen(
             )
         }
     }
+
+    if (state.showAutoBackup) AutoBackupSheet(state = state, viewModel = viewModel)
 
     if (state.showPreflight) {
         PreflightSheet(
