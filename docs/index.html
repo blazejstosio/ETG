@@ -103,6 +103,7 @@ h2 { font-size: clamp(26px, 4vw, 36px); letter-spacing: -.01em; margin: 8px 0 12
 }
 .step h3 { margin: 0 0 6px; font-size: 17px; }
 .step p { margin: 0; color: var(--muted); font-size: 15px; }
+.step code { overflow-wrap: anywhere; }
 
 .shots { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 12px; scroll-snap-type: x mandatory; }
 .shots img { width: 220px; flex-shrink: 0; border-radius: 20px; border: 1px solid var(--line); scroll-snap-align: start; }
@@ -201,7 +202,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: 
         <span class="badge">Android 8+</span>
         <span class="badge"><span class="en">no trackers</span><span class="pl">bez trackerów</span></span>
         <span class="badge">AES-256-GCM</span>
-        <span class="badge"><span class="en">F-Droid: in review</span><span class="pl">F-Droid: w weryfikacji</span></span>
+        <a class="badge" href="#obtainium"><span class="en">updates via Obtainium</span><span class="pl">aktualizacje przez Obtainium</span></a>
       </div>
     </div>
     <div class="hero-shot">
@@ -273,6 +274,36 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: 
           <p><span class="en">On GrapheneOS, import it back – every file is checksum-verified.</span><span class="pl">Na GrapheneOS zaimportuj z powrotem – każdy plik jest sprawdzany sumą kontrolną.</span></p>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section id="obtainium">
+    <div class="wrap">
+      <div class="eyebrow"><span class="en">Updates</span><span class="pl">Aktualizacje</span></div>
+      <h2><span class="en">Install and update with Obtainium.</span><span class="pl">Instaluj i aktualizuj przez Obtainium.</span></h2>
+      <p class="sub"><span class="en">ETG is not on F-Droid yet, because F-Droid asks for at least 6 months of public development. Until then you can use Obtainium, a free and open-source app that installs ETG straight from GitHub and tells you about new versions.</span><span class="pl">ETG nie ma jeszcze na F-Droid, bo F-Droid wymaga co najmniej 6 miesięcy publicznego rozwoju. Do tego czasu możesz używać Obtainium. To darmowa aplikacja open source, która instaluje ETG prosto z GitHuba i powiadamia o nowych wersjach.</span></p>
+      <div class="steps">
+        <div class="step">
+          <h3><span class="en">Get Obtainium</span><span class="pl">Pobierz Obtainium</span></h3>
+          <p><span class="en">Install it from <a href="https://f-droid.org/packages/dev.imranr.obtainium.fdroid/">F-Droid</a> or <a href="https://github.com/ImranR98/Obtainium/releases/latest">GitHub</a>.</span><span class="pl">Zainstaluj je z <a href="https://f-droid.org/packages/dev.imranr.obtainium.fdroid/">F-Droid</a> albo z <a href="https://github.com/ImranR98/Obtainium/releases/latest">GitHuba</a>.</span></p>
+        </div>
+        <div class="step">
+          <h3><span class="en">Add ETG</span><span class="pl">Dodaj ETG</span></h3>
+          <p><span class="en">Tap the button below on your phone, or add this address in Obtainium: <code>https://github.com/blazejstosio/ETG</code></span><span class="pl">Stuknij przycisk poniżej na telefonie albo dodaj w Obtainium ten adres: <code>https://github.com/blazejstosio/ETG</code></span></p>
+        </div>
+        <div class="step">
+          <h3><span class="en">Install</span><span class="pl">Zainstaluj</span></h3>
+          <p><span class="en">Start the installation in Obtainium and allow it to install apps when Android asks.</span><span class="pl">Uruchom instalację w Obtainium i pozwól mu instalować aplikacje, gdy Android o to zapyta.</span></p>
+        </div>
+        <div class="step">
+          <h3><span class="en">Stay up to date</span><span class="pl">Bądź na bieżąco</span></h3>
+          <p><span class="en">Obtainium checks GitHub and lets you know when a new version of ETG is out.</span><span class="pl">Obtainium sprawdza GitHuba i daje znać, gdy pojawi się nowa wersja ETG.</span></p>
+        </div>
+      </div>
+      <div class="cta" style="margin-top:28px">
+        <a class="btn primary" href="obtainium://add/https://github.com/blazejstosio/ETG"><span class="en">Open in Obtainium</span><span class="pl">Otwórz w Obtainium</span></a>
+      </div>
+      <div class="note"><span class="en">The button works on a phone with Obtainium already installed. If you installed ETG from an APK file, you don&#39;t have to remove it: Obtainium downloads the same file. On a phone with Google services, Play Protect may still block the installation – see <a href="#troubleshooting">Troubleshooting</a>.</span><span class="pl">Przycisk działa na telefonie z zainstalowanym Obtainium. Jeśli masz już ETG z pliku APK, nie musisz go usuwać: Obtainium pobiera ten sam plik. Na telefonie z usługami Google Play Protect nadal może zablokować instalację – zobacz <a href="#troubleshooting">Rozwiązywanie problemów</a>.</span></div>
     </div>
   </section>
 
@@ -384,11 +415,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: 
           </summary>
           <div class="fix-body">
             <ol class="plain">
-              <li><span class="en">Download ETG only from the official <a href="https://github.com/blazejstosio/ETG/releases">GitHub Releases</a> page (or from F-Droid, once available).</span><span class="pl">Pobieraj ETG tylko z oficjalnej strony <a href="https://github.com/blazejstosio/ETG/releases">GitHub Releases</a> (albo z F-Droid, gdy będzie dostępny).</span></li>
+              <li><span class="en">Download ETG only from the official <a href="https://github.com/blazejstosio/ETG/releases">GitHub Releases</a> page. Obtainium gets it from there too.</span><span class="pl">Pobieraj ETG tylko z oficjalnej strony <a href="https://github.com/blazejstosio/ETG/releases">GitHub Releases</a>. Obtainium też pobiera go stamtąd.</span></li>
               <li><span class="en">Every release has a <code>.sha256</code> file next to the APK – compare it with the checksum of your download.</span><span class="pl">Przy każdym wydaniu obok APK jest plik <code>.sha256</code> – porównaj go z sumą kontrolną pobranego pliku.</span></li>
               <li><span class="en">The APK is built automatically by GitHub Actions from the public source code.</span><span class="pl">APK jest budowany automatycznie przez GitHub Actions z publicznego kodu źródłowego.</span></li>
             </ol>
-            <div class="note warn"><span class="en">The GitHub and F-Droid versions are signed with different keys. To switch between them, uninstall ETG first.</span><span class="pl">Wersje z GitHuba i F-Droid są podpisane różnymi kluczami. Żeby przejść z jednej na drugą, najpierw odinstaluj ETG.</span></div>
           </div>
         </details>
       </div>
