@@ -1,0 +1,7 @@
+- Automatic backup with reminders, to the phone or USB, with optional ntfy messages
+- MMS are restored with attachments and group chats
+- Canceled and moved dates of repeating events are kept
+- Restore never overwrites files: both versions stay
+- Contacts with the same name are no longer dropped
+- A backup no longer copies itself; Cancel removes the unfinished file
+- Permissions only when needed, password typed twice

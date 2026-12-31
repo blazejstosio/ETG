@@ -1,0 +1,7 @@
+- Automatyczna kopia z przypomnieniami, na telefon lub USB, opcjonalnie wiadomości ntfy
+- MMS-y wracają z załącznikami i rozmowami grupowymi
+- Odwołane i przesunięte terminy cyklicznych wydarzeń są zachowane
+- Przywracanie nie nadpisuje plików: zostają obie wersje
+- Kontakty o tej samej nazwie już nie giną
+- Kopia nie kopiuje samej siebie; Anuluj usuwa niedokończony plik
+- Zgody tylko gdy potrzebne, hasło wpisywane dwa razy
