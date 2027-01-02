@@ -8,9 +8,9 @@
 <li>Zdjęcia, filmy, muzykę, dzwonki, dokumenty i pobrane pliki</li>
 <li>Kopie czatów (Signal, Molly, WhatsApp, Telegram, Element, Session, SimpleX, SinusChat)</li>
 <li>Bazy KeePass, eksporty 2FA (Aegis, 2FAS…), kody QR z Google Authenticator, klucze VPN i SSH</li>
-<li>Zapisane sieci Wi-Fi (kody QR, WifiConfigStore.xml albo Shizuku)</li>
+<li>Zapisane sieci Wi-Fi (kody QR, WifiConfigStore.xml albo wszystkie naraz przez debugowanie bezprzewodowe)</li>
 <li>Zainstalowane aplikacje jako pliki APK, z podpowiedziami wolnych zamienników</li>
-<li>Ustawienia systemu: tapetę, dźwięki, ciemny motyw, animacje, prywatny DNS, tryb nawigacji, klawiaturę i więcej (część wymaga Shizuku)</li>
+<li>Ustawienia systemu: tapetę, dźwięki, ciemny motyw, animacje, prywatny DNS, tryb nawigacji, klawiaturę i więcej (część wymaga debugowania bezprzewodowego, Shizuku albo roota)</li>
 </ul>
 
 <p><b>Jak przenosi</b></p>
@@ -26,7 +26,7 @@
 <li>Szyfrowanie AES-256-GCM z kluczem wyprowadzanym przez PBKDF2-HMAC-SHA256 (210 000 iteracji)</li>
 <li>Przesyłanie między telefonami używa ECDH P-256 z nowym kluczem w każdej sesji, a telefon wysyłający musi zatwierdzić odbiorcę</li>
 <li>Każdy plik ma sumę kontrolną SHA-256 sprawdzaną przy przywracaniu</li>
-<li>Sieć służy tylko do lokalnego przesyłania między Twoimi urządzeniami i, jeśli to włączysz, do wiadomości ntfy o kopiach – bez trackerów i bez analityki</li>
+<li>Sieć służy tylko do lokalnego przesyłania między Twoimi urządzeniami, do debugowania bezprzewodowego tego samego telefonu, jeśli go połączysz, i, jeśli to włączysz, do wiadomości ntfy o kopiach – bez trackerów i bez analityki</li>
 </ul>
 
 <p>Możesz wybrać dokładnie, co przenieść, aż do pojedynczych aplikacji, kontaktów czy ustawień. Jeśli czegoś nie da się przenieść, ETG to pomija, działa dalej, a na końcu pokazuje, co się nie udało i dlaczego, z opcją ponowienia.</p>

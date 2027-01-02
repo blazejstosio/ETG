@@ -16,7 +16,7 @@ import org.etg.migration.data.backup.AutoBackupFiles
 import org.etg.migration.data.backup.AutoBackupFolder
 import org.etg.migration.data.backup.AutoBackupStore
 import org.etg.migration.data.exporter.ExportEstimator
-import org.etg.migration.data.exporter.WifiExporter
+import org.etg.migration.data.adb.AdbBridge
 import org.etg.migration.data.shizuku.PrivilegedAccess
 import org.etg.migration.data.shizuku.ShizukuBridge
 import org.etg.migration.data.storage.StorageInspector
@@ -114,13 +114,8 @@ object AutoBackupRunner {
     private suspend fun savedWifi(context: Context): List<WifiNetworkEntry> {
         var attempts = 0
         while (ShizukuBridge.status(context) == ShizukuBridge.Status.NOT_RUNNING && attempts++ < 6) delay(500)
-        return runCatching {
-            when (PrivilegedAccess.via(context)) {
-                PrivilegedAccess.Via.SHIZUKU -> ShizukuBridge.readSavedWifiNetworks()
-                PrivilegedAccess.Via.ROOT -> WifiExporter.tryReadRootWifiXml()
-                PrivilegedAccess.Via.NONE -> emptyList()
-            }
-        }.getOrDefault(emptyList())
+        if (!PrivilegedAccess.isAvailable(context)) AdbBridge.refresh(context)
+        return runCatching { PrivilegedAccess.readSavedWifi(context) }.getOrDefault(emptyList())
     }
 
     private fun header(context: Context, config: AutoBackupConfig): List<String> = listOf(

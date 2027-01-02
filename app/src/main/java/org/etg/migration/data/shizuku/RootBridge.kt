@@ -62,17 +62,10 @@ object RootBridge {
         return ok
     }
 
-    fun exec(vararg cmd: String): String {
-        val line = cmd.joinToString(" ") { arg ->
-            if (arg.all { it.isLetterOrDigit() || it in "-_./=:," }) arg else "'" + arg.replace("'", "'\\''") + "'"
-        }
-        return run(line, 20) ?: error("root command failed")
-    }
+    fun exec(line: String): String = run(line, 20) ?: error("root command failed")
 
     fun execWithInput(cmd: Array<String>, input: File?): ExecResult {
-        val line = cmd.joinToString(" ") { arg ->
-            if (arg.isNotEmpty() && arg.all { it.isLetterOrDigit() || it in "-_./=:," }) arg else "'" + arg.replace("'", "'\\''") + "'"
-        }
+        val line = shellLine(cmd)
         val process = ProcessBuilder("su", "-c", line).redirectErrorStream(true).start()
         return try {
             process.outputStream.use { out -> input?.inputStream()?.use { it.copyTo(out, 64 * 1024) } }
@@ -82,28 +75,6 @@ object RootBridge {
         } finally {
             runCatching { process.destroy() }
         }
-    }
-
-    fun readSettings(keys: List<Pair<String, String>>): Map<Pair<String, String>, String> {
-        if (keys.isEmpty()) return emptyMap()
-        val sep = "__ETG_SEP__"
-        val safe = Regex("^[a-z_0-9]+$")
-        val valid = keys.filter { (ns, k) -> ns in NAMESPACES && safe.matches(k) }
-        val script = valid.joinToString("; ") { (ns, k) -> "settings get $ns $k; echo $sep" }
-        val out = run(script, 20) ?: return emptyMap()
-        val values = out.split(sep).map { it.trim() }
-        return buildMap {
-            valid.forEachIndexed { i, key ->
-                val v = values.getOrNull(i)
-                if (!v.isNullOrBlank() && v != "null") put(key, v)
-            }
-        }
-    }
-
-    fun putSetting(namespace: String, key: String, value: String): Boolean {
-        require(namespace in NAMESPACES)
-        val out = runCatching { exec("settings", "put", namespace, key, value) }.getOrNull() ?: return false
-        return !out.contains("Exception", ignoreCase = true) && !out.contains("error", ignoreCase = true)
     }
 
     private fun run(script: String, timeoutSec: Long): String? {
@@ -122,6 +93,4 @@ object RootBridge {
             runCatching { process.destroy() }
         }
     }
-
-    private val NAMESPACES = setOf("system", "secure", "global")
 }

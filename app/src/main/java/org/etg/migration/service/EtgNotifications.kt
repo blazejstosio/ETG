@@ -12,8 +12,11 @@ import androidx.core.app.NotificationManagerCompat
 import org.etg.migration.MainActivity
 import org.etg.migration.R
 import org.etg.migration.data.PermissionHelper
+import org.etg.migration.data.adb.AdbPhase
+import org.etg.migration.data.adb.AdbProblem
 import org.etg.migration.model.AutoBackupConfig
 import org.etg.migration.model.AutoBackupProblem
+import org.etg.migration.ui.components.messageRes
 import org.etg.migration.ui.screens.messageRes
 import org.etg.migration.ui.screens.uiMeta
 import org.etg.migration.ui.theme.EtgLanguagePreference
@@ -28,6 +31,9 @@ object EtgNotifications {
     const val ACTION_OPEN_AUTO_BACKUP = "org.etg.migration.action.OPEN_AUTO_BACKUP"
     private const val CHANNEL_REMINDER = "etg_backup_reminder_channel"
     private const val REMINDER_ID = 47823
+    private const val CHANNEL_ADB = "etg_adb_pairing_channel"
+    const val ADB_PAIRING_ID = 47824
+    private const val ADB_RESULT_ID = 47825
 
     fun localized(context: Context): Context {
         val raw = context.getSharedPreferences("etg_prefs", Context.MODE_PRIVATE)
@@ -50,6 +56,9 @@ object EtgNotifications {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_REMINDER, res.getString(R.string.nt_channel_reminder), NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ADB, res.getString(R.string.adb_nt_channel), NotificationManager.IMPORTANCE_HIGH)
         )
     }
 
@@ -134,7 +143,7 @@ object EtgNotifications {
     fun resultTitle(res: Context, run: OperationRun): String = res.getString(
         when (run.outcome) {
             OperationOutcome.SUCCESS -> R.string.nt_done_title
-            OperationOutcome.PARTIAL -> R.string.nt_partial_title
+            OperationOutcome.PARTIAL -> if (run.onlySkipped) R.string.nt_skipped_title else R.string.nt_partial_title
             else -> R.string.nt_failed_title
         },
         kindLabel(res, run.kind)
@@ -152,7 +161,7 @@ object EtgNotifications {
                 android.R.drawable.stat_sys_upload_done
             )
             OperationOutcome.PARTIAL -> Pair(
-                res.getString(R.string.nt_partial_text, run.issues.size.coerceAtLeast(run.categories.sumOf { it.failed }) + run.pendingTotal),
+                res.getString(if (run.onlySkipped) R.string.nt_skipped_text else R.string.nt_partial_text, run.issues.size.coerceAtLeast(run.categories.sumOf { it.failed }) + run.pendingTotal),
                 android.R.drawable.stat_sys_warning
             )
             else -> Pair(
@@ -216,6 +225,50 @@ object EtgNotifications {
             builder.addAction(0, res.getString(R.string.ab_snooze), snooze)
         }
         notifySafely(context, REMINDER_ID, builder.build())
+    }
+
+    fun adbPairing(context: Context, phase: AdbPhase, problem: AdbProblem?): Notification {
+        ensureChannels(context)
+        val res = localized(context)
+        val (title, hint) = when (phase) {
+            AdbPhase.WAITING_CODE -> R.string.adb_nt_code_title to R.string.adb_nt_code_text
+            AdbPhase.PAIRING, AdbPhase.CONNECTING -> R.string.adb_connecting to null
+            else -> R.string.adb_nt_search_title to R.string.adb_nt_search_text
+        }
+        val text = listOfNotNull(problem?.messageRes(), hint).joinToString("\n") { res.getString(it) }
+        val builder = NotificationCompat.Builder(context, CHANNEL_ADB)
+            .setSmallIcon(R.drawable.ic_key)
+            .setContentTitle(res.getString(title))
+            .setContentText(text.substringBefore('\n'))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(phase != AdbPhase.WAITING_CODE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (phase == AdbPhase.WAITING_CODE) {
+            builder.addAction(
+                NotificationCompat.Action.Builder(0, res.getString(R.string.adb_nt_code_action), AdbPairingService.codeIntent(context))
+                    .addRemoteInput(AdbPairingService.codeInput(res.getString(R.string.adb_nt_code_label)))
+                    .build()
+            )
+        }
+        if (phase == AdbPhase.PAIRING) builder.setProgress(0, 0, true)
+        else builder.addAction(0, res.getString(R.string.action_cancel), AdbPairingService.stopIntent(context))
+        return builder.build()
+    }
+
+    fun postAdbResult(context: Context, problem: AdbProblem?) {
+        ensureChannels(context)
+        val res = localized(context)
+        val n = NotificationCompat.Builder(context, CHANNEL_ADB)
+            .setSmallIcon(R.drawable.ic_key)
+            .setContentTitle(res.getString(if (problem == null) R.string.adb_nt_done_title else R.string.adb_status_off))
+            .setContentText(res.getString(problem?.messageRes() ?: R.string.adb_nt_done_text))
+            .setContentIntent(openAppIntent(context))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        notifySafely(context, ADB_RESULT_ID, n)
     }
 
     fun cancelReminder(context: Context) {

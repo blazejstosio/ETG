@@ -55,7 +55,8 @@ android {
                 "META-INF/INDEX.LIST",
                 "META-INF/*.SF",
                 "META-INF/*.DSA",
-                "META-INF/*.RSA"
+                "META-INF/*.RSA",
+                "org/bouncycastle/**"
             )
         }
     }
@@ -86,6 +87,8 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.hiddenapibypass)
+    implementation(libs.libadb)
+    implementation(libs.bouncycastle)
 
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

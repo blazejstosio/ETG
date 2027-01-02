@@ -63,6 +63,10 @@ data class OperationRun(
     val isRunning: Boolean get() = outcome == OperationOutcome.RUNNING
     val isExport: Boolean get() = kind == OperationKind.EXPORT_FILE || kind == OperationKind.EXPORT_USB || kind == OperationKind.AUTO_BACKUP
     val pendingTotal: Int get() = categories.sumOf { it.pending }
+    val onlySkipped: Boolean
+        get() = outcome == OperationOutcome.PARTIAL &&
+            issues.all { it.reason == IssueReason.NEEDS_SHIZUKU || it.reason == IssueReason.NEEDS_WRITE_SETTINGS } &&
+            categories.sumOf { it.failed } <= issues.size
 
     fun durationMs(now: Long = System.currentTimeMillis()): Long =
         ((if (finishedAt > 0L) finishedAt else now) - startedAt).coerceAtLeast(0L)

@@ -42,8 +42,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.net.toUri
 import org.etg.migration.R
 import org.etg.migration.data.PermissionHelper
-import org.etg.migration.data.shizuku.RootBridge
-import org.etg.migration.data.shizuku.ShizukuBridge
 import org.etg.migration.model.ExportCategory
 import org.etg.migration.service.OperationCenter
 import org.etg.migration.ui.EtgUiState
@@ -106,9 +104,7 @@ fun RestorePreflightSheet(
     val needsSms = ExportCategory.MESSAGES_SMS_MMS in categories && !state.isDefaultSmsApp
     val needsSettings = ExportCategory.SYSTEM_SETTINGS in categories
     val needsPriv = needsSettings || ExportCategory.WIFI_NETWORKS in categories || ExportCategory.APPS_AND_APKS in categories
-    val shizukuOk = state.shizukuStatus == ShizukuBridge.Status.READY
-    val rootOk = state.rootStatus == RootBridge.Status.GRANTED
-    val privOk = shizukuOk || rootOk
+    val privOk = state.hasSystemAccess
     val needsInstallPermission = ExportCategory.APPS_AND_APKS in categories && !privOk && !state.canInstallApks
     val allFilesCats = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !state.hasAllFilesAccess) {
         categories.filter { it == ExportCategory.CHAT_BACKUPS || it == ExportCategory.VAULT_KEYS_2FA }
@@ -215,9 +211,6 @@ fun RestorePreflightSheet(
                 PrivilegedRow(
                     state = state,
                     viewModel = viewModel,
-                    privOk = privOk,
-                    rootOk = rootOk,
-                    shizukuOk = shizukuOk,
                     context = context,
                     descRes = R.string.rp_priv_desc
                 )

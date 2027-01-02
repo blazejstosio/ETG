@@ -2,21 +2,14 @@ package org.etg.migration.data.backup
 
 import android.content.Context
 import android.os.Build
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import org.etg.migration.data.archive.EtgJson
+import org.etg.migration.data.SecretBox
 import org.etg.migration.model.AutoBackupConfig
-import java.security.KeyStore
 import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 object AutoBackupStore {
     private const val PREFS = "etg_auto_backup"
@@ -24,10 +17,7 @@ object AutoBackupStore {
     private const val KEY_SECRET = "secret"
     private const val KEY_NTFY_TOKEN = "ntfy_token"
     private const val KEY_DEVICE_TAG = "device_tag"
-    private const val KEYSTORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "etg_auto_backup"
-    private const val TRANSFORMATION = "AES/GCM/NoPadding"
-    private const val IV_BYTES = 12
+    private val secrets = SecretBox("etg_auto_backup")
 
     private val _config = MutableStateFlow(AutoBackupConfig())
     val config: StateFlow<AutoBackupConfig> = _config.asStateFlow()
@@ -78,28 +68,12 @@ object AutoBackupStore {
 
     fun ntfyToken(context: Context): String? = secret(context, KEY_NTFY_TOKEN)
 
-    private fun saveSecret(context: Context, key: String, value: String): Boolean = runCatching {
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, secretKey()) }
-        val blob = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs(context).edit().putString(key, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
-    }.isSuccess
-
-    private fun secret(context: Context, key: String): String? = runCatching {
-        val blob = Base64.decode(prefs(context).getString(key, null) ?: return null, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply {
-            init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, blob, 0, IV_BYTES))
-        }
-        String(cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES), Charsets.UTF_8)
-    }.getOrNull()
-
-    private fun secretKey(): SecretKey {
-        val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply { init(spec) }.generateKey()
+    private fun saveSecret(context: Context, key: String, value: String): Boolean {
+        val sealed = secrets.seal(value.toByteArray(Charsets.UTF_8)) ?: return false
+        prefs(context).edit().putString(key, sealed).apply()
+        return true
     }
+
+    private fun secret(context: Context, key: String): String? =
+        prefs(context).getString(key, null)?.let { secrets.open(it) }?.toString(Charsets.UTF_8)
 }

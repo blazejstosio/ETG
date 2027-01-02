@@ -111,7 +111,9 @@ fun OperationStatusScreen(
     onRetry: () -> Unit,
     movedDetail: MovedDetail? = null,
     onOpenCategory: (ExportCategory) -> Unit = {},
-    onCloseDetail: () -> Unit = {}
+    onCloseDetail: () -> Unit = {},
+    adbConnected: Boolean = false,
+    onReleaseAdb: () -> Unit = {}
 ) {
     val g = LocalGrapheneColors.current
     val context = LocalContext.current
@@ -128,7 +130,8 @@ fun OperationStatusScreen(
     val (headline, tone, icon) = when (run.outcome) {
         OperationOutcome.RUNNING -> Triple(stringResource(R.string.st_running), EtgTone.ACCENT, if (run.isExport) R.drawable.ic_upload else R.drawable.ic_download)
         OperationOutcome.SUCCESS -> Triple(stringResource(R.string.st_done), EtgTone.SUCCESS, R.drawable.ic_shield)
-        OperationOutcome.PARTIAL -> Triple(stringResource(R.string.st_partial), EtgTone.WARNING, R.drawable.ic_shield)
+        OperationOutcome.PARTIAL -> if (run.onlySkipped) Triple(stringResource(R.string.st_partial_skipped), EtgTone.ACCENT, R.drawable.ic_shield)
+        else Triple(stringResource(R.string.st_partial), EtgTone.WARNING, R.drawable.ic_shield)
         OperationOutcome.FAILED -> Triple(stringResource(R.string.st_failed), EtgTone.DANGER, R.drawable.ic_shield)
         OperationOutcome.CANCELLED -> Triple(stringResource(R.string.st_cancelled), EtgTone.NEUTRAL, R.drawable.ic_shield)
     }
@@ -243,9 +246,22 @@ fun OperationStatusScreen(
                     }
                 }
 
+                if (!run.isRunning && adbConnected) {
+                    EtgInsetPanel {
+                        Text(stringResource(R.string.adb_still_connected), style = MaterialTheme.typography.bodySmall, color = g.textPrimary)
+                        EtgButton(
+                            text = stringResource(R.string.adb_release),
+                            onClick = onReleaseAdb,
+                            iconRes = R.drawable.ic_lock,
+                            style = EtgButtonStyle.TONAL,
+                            size = EtgButtonSize.SMALL
+                        )
+                    }
+                }
+
                 if (run.categories.isNotEmpty()) MovedPanel(run, onOpenCategory)
 
-                if (run.issues.isNotEmpty() && !run.isRunning) FailedItemsPanel(run.issues)
+                if (run.issues.isNotEmpty() && !run.isRunning) FailedItemsPanel(run.issues, run.onlySkipped)
 
                 if (!run.isRunning) LogsPanel(run, startExpanded = run.outcome == OperationOutcome.FAILED)
             }
@@ -633,10 +649,15 @@ private fun MovedDetailSheet(run: OperationRun, detail: MovedDetail, onDismiss: 
 }
 
 @Composable
-private fun FailedItemsPanel(issues: List<TransferIssue>) {
+private fun FailedItemsPanel(issues: List<TransferIssue>, onlySkipped: Boolean) {
     val g = LocalGrapheneColors.current
-    EtgCard(spacing = 10.dp, borderColor = g.warningAmber.copy(alpha = 0.45f)) {
-        Text(stringResource(R.string.st_failed_title, issues.size), style = MaterialTheme.typography.titleSmall, color = g.warningAmber)
+    val color = if (onlySkipped) g.accentCyan else g.warningAmber
+    EtgCard(spacing = 10.dp, borderColor = color.copy(alpha = 0.45f)) {
+        Text(
+            stringResource(if (onlySkipped) R.string.st_skipped_title else R.string.st_failed_title, issues.size),
+            style = MaterialTheme.typography.titleSmall,
+            color = color
+        )
         issues.groupBy { it.category }.forEach { (category, items) ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(

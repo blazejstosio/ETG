@@ -84,6 +84,7 @@ import org.etg.migration.service.OperationCenter
 import org.etg.migration.service.OperationKind
 import org.etg.migration.service.OperationOutcome
 import org.etg.migration.service.OperationRun
+import org.etg.migration.ui.components.AdbGuideSheet
 import org.etg.migration.ui.screens.OperationStatusScreen
 import org.etg.migration.ui.EtgTab
 import org.etg.migration.ui.EtgViewModel
@@ -264,9 +265,12 @@ private fun EtgRootScreen(viewModel: EtgViewModel, onMoveToBack: () -> Unit) {
                 onRetry = { viewModel.retryFromReport() },
                 movedDetail = state.movedDetail,
                 onOpenCategory = { viewModel.openMovedDetail(it) },
-                onCloseDetail = { viewModel.closeMovedDetail() }
+                onCloseDetail = { viewModel.closeMovedDetail() },
+                adbConnected = state.adb.ready,
+                onReleaseAdb = { viewModel.releaseAdb() }
             )
         }
+        if (state.showAdbGuide) AdbGuideSheet(state = state, viewModel = viewModel)
     }
 
     val crashContext = LocalContext.current
@@ -316,7 +320,8 @@ private fun RunBanner(run: OperationRun, onClick: () -> Unit) {
     val (text, color) = when (run.outcome) {
         OperationOutcome.RUNNING -> (run.percent()?.let { stringResource(R.string.st_banner_running, kind, it) } ?: kind) to g.accentCyan
         OperationOutcome.SUCCESS -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_done)) to g.verifiedEmerald
-        OperationOutcome.PARTIAL -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_partial)) to g.warningAmber
+        OperationOutcome.PARTIAL -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(if (run.onlySkipped) R.string.st_partial_skipped else R.string.st_partial)) to
+            if (run.onlySkipped) g.accentCyan else g.warningAmber
         OperationOutcome.FAILED -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_failed)) to g.errorRed
         OperationOutcome.CANCELLED -> stringResource(R.string.st_banner_done, kind + " – " + stringResource(R.string.st_cancelled)) to g.textSecondary
     }

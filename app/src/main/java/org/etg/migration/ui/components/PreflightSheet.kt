@@ -49,6 +49,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.net.toUri
 import org.etg.migration.R
 import org.etg.migration.data.PermissionHelper
+import org.etg.migration.data.adb.AdbBridge
 import org.etg.migration.data.shizuku.RootBridge
 import org.etg.migration.data.shizuku.ShizukuBridge
 import org.etg.migration.model.ExportCategory
@@ -110,9 +111,7 @@ fun PreflightSheet(
         perm in askedPerms && activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
     }
     val privNeeded = ExportCategory.SYSTEM_SETTINGS in selected || ExportCategory.WIFI_NETWORKS in selected
-    val shizukuOk = state.shizukuStatus == ShizukuBridge.Status.READY
-    val rootOk = state.rootStatus == RootBridge.Status.GRANTED
-    val privOk = shizukuOk || rootOk
+    val privOk = state.hasSystemAccess
     val passwordInvalid = cfg.encryptArchive && cfg.encryptionPassword.length < 4
     val passwordMismatch = cfg.encryptArchive && cfg.encryptionPassword != state.passwordRepeat
     val accessMissing = requiredMissingCats.isNotEmpty() || allFilesCats.isNotEmpty()
@@ -187,7 +186,7 @@ fun PreflightSheet(
     LaunchedEffect(privOk) {
         if (privOk && !wifiAutoRead && ExportCategory.WIFI_NETWORKS in selected && cfg.manualWifiEntries.isEmpty()) {
             wifiAutoRead = true
-            viewModel.readWifiPrivileged()
+            viewModel.readWifiWithAccess()
         }
     }
 
@@ -300,7 +299,7 @@ fun PreflightSheet(
             }
 
             if (privNeeded && state.shizukuStatus != ShizukuBridge.Status.UNSUPPORTED_ANDROID || privNeeded && state.rootStatus != RootBridge.Status.NOT_ROOTED) {
-                PrivilegedRow(state = state, viewModel = viewModel, privOk = privOk, rootOk = rootOk, shizukuOk = shizukuOk, context = context)
+                PrivilegedRow(state = state, viewModel = viewModel, context = context)
             }
 
             if (ExportCategory.WIFI_NETWORKS in selected) {
@@ -314,7 +313,7 @@ fun PreflightSheet(
                     if (privOk) {
                         EtgButton(
                             text = stringResource(R.string.pf_wifi_read),
-                            onClick = { viewModel.readWifiPrivileged() },
+                            onClick = { viewModel.readWifiWithAccess() },
                             enabled = !state.shizukuBusy,
                             tone = EtgTone.NEUTRAL,
                             style = EtgButtonStyle.OUTLINE,
@@ -437,17 +436,16 @@ fun PreflightSheet(
 internal fun PrivilegedRow(
     state: EtgUiState,
     viewModel: EtgViewModel,
-    privOk: Boolean,
-    rootOk: Boolean,
-    shizukuOk: Boolean,
     context: Context,
     descRes: Int = R.string.pf_priv_desc
 ) {
     val g = LocalGrapheneColors.current
+    val privOk = state.hasSystemAccess
     val rootName = state.rootManagerLabel ?: "root"
     val desc = when {
-        shizukuOk -> stringResource(R.string.pf_priv_shizuku_ok)
-        rootOk -> stringResource(R.string.pf_priv_root_ok, rootName)
+        state.shizukuStatus == ShizukuBridge.Status.READY -> stringResource(R.string.pf_priv_shizuku_ok)
+        state.adb.ready -> stringResource(R.string.adb_ok)
+        state.rootStatus == RootBridge.Status.GRANTED -> stringResource(R.string.pf_priv_root_ok, rootName)
         state.shizukuStatus == ShizukuBridge.Status.NO_PERMISSION -> stringResource(R.string.pf_priv_shizuku_waiting)
         state.shizukuStatus == ShizukuBridge.Status.NOT_RUNNING -> stringResource(R.string.pf_priv_shizuku_stopped)
         state.rootStatus == RootBridge.Status.NOT_GRANTED -> stringResource(R.string.pf_priv_root_found, rootName)
@@ -459,9 +457,28 @@ internal fun PrivilegedRow(
         title = stringResource(R.string.pf_priv_title),
         desc = desc
     ) {
+        if (state.adb.ready) {
+            EtgButton(
+                text = stringResource(R.string.adb_release),
+                onClick = { viewModel.releaseAdb() },
+                tone = EtgTone.NEUTRAL,
+                style = EtgButtonStyle.OUTLINE,
+                size = EtgButtonSize.SMALL
+            )
+        }
         if (!privOk) {
             Text(stringResource(descRes), style = MaterialTheme.typography.bodySmall, color = g.textTertiary)
             if (state.privilegedBusy) EtgProgressBar(fraction = null)
+            if (AdbBridge.isSupported) {
+                EtgButton(
+                    text = stringResource(R.string.adb_connect),
+                    onClick = { viewModel.openAdbGuide() },
+                    iconRes = R.drawable.ic_wireless,
+                    style = EtgButtonStyle.TONAL,
+                    size = EtgButtonSize.SMALL,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 when (state.shizukuStatus) {
                     ShizukuBridge.Status.NO_PERMISSION -> EtgButton(
@@ -478,16 +495,6 @@ internal fun PrivilegedRow(
                         size = EtgButtonSize.SMALL,
                         modifier = Modifier.weight(1f)
                     )
-                    ShizukuBridge.Status.NOT_INSTALLED -> if (state.rootStatus == RootBridge.Status.NOT_ROOTED) {
-                        EtgButton(
-                            text = stringResource(R.string.pf_priv_get_shizuku),
-                            onClick = { runCatching { context.startActivity(ShizukuBridge.launchIntent(context)) } },
-                            tone = EtgTone.NEUTRAL,
-                            style = EtgButtonStyle.OUTLINE,
-                            size = EtgButtonSize.SMALL,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                     else -> Unit
                 }
                 if (state.rootStatus == RootBridge.Status.NOT_GRANTED) {

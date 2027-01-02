@@ -50,9 +50,12 @@ import org.etg.migration.data.backup.OutputFile
 import org.etg.migration.model.AutoBackupConfig
 import org.etg.migration.data.exporter.SelectableItem
 import org.etg.migration.data.exporter.SelectionCatalog
+import org.etg.migration.data.adb.AdbBridge
+import org.etg.migration.data.adb.AdbState
 import org.etg.migration.data.shizuku.ShizukuBridge
 import org.etg.migration.data.shizuku.RootBridge
 import org.etg.migration.data.shizuku.PrivilegedAccess
+import org.etg.migration.service.AdbPairingService
 import org.etg.migration.service.CrashReporter
 import org.etg.migration.service.EtgNotifications
 import org.etg.migration.service.AutoBackupRunner
@@ -218,8 +221,13 @@ data class EtgUiState(
     val autoBackup: AutoBackupConfig = AutoBackupConfig(),
     val autoBackupHasPassword: Boolean = false,
     val ntfyHasToken: Boolean = false,
-    val showAutoBackup: Boolean = false
-)
+    val showAutoBackup: Boolean = false,
+    val adb: AdbState = AdbState(),
+    val showAdbGuide: Boolean = false
+) {
+    val hasSystemAccess: Boolean
+        get() = shizukuStatus == ShizukuBridge.Status.READY || rootStatus == RootBridge.Status.GRANTED || adb.ready
+}
 
 data class ImportCandidates(
     val treeUri: Uri,
@@ -269,6 +277,18 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
             refreshRootStatus()
             delay(1_500)
             maybeAutoRequestPrivileged()
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { AdbBridge.load(appContext) }
+            var wasReady = false
+            AdbBridge.state.collect { adb ->
+                _uiState.update { it.copy(adb = adb) }
+                if (adb.ready && !wasReady) {
+                    refreshAllScans()
+                    autoReadWifiIfEmpty()
+                }
+                wasReady = adb.ready
+            }
         }
         viewModelScope.launch {
             nsdDiscovery.peers.collect { peers ->
@@ -365,6 +385,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         inForeground = true
         refreshSystemCapabilities()
         refreshShizukuStatus()
+        refreshAdb()
         maybeAutoRequestPrivileged()
         val sig = buildPermissionSignature()
         if (sig != lastPermissionSignature || _uiState.value.scanInfos.isEmpty()) {
@@ -432,7 +453,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isScanning = false,
-                    scanInfos = result.scans,
+                    scanInfos = result.scans + (ExportCategory.WIFI_NETWORKS to WifiExporter.scan(ctx, it.exportConfig.manualWifiEntries)),
                     chatApps = result.chatApps,
                     installedApps = result.apps,
                     readinessItems = result.audit,
@@ -813,21 +834,10 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun readWifiPrivileged() {
-        when (PrivilegedAccess.via(appContext)) {
-            PrivilegedAccess.Via.SHIZUKU -> readWifiViaShizuku()
-            PrivilegedAccess.Via.ROOT -> tryRootWifiRead()
-            PrivilegedAccess.Via.NONE -> {
-                val res = createLocalizedContext(appContext, _uiState.value.langPref)
-                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.pf_priv_none)) }
-            }
-        }
-    }
-
     private fun autoReadWifiIfEmpty() {
         val cfg = _uiState.value.exportConfig
         if (ExportCategory.WIFI_NETWORKS in cfg.selectedCategories && cfg.manualWifiEntries.isEmpty()) {
-            readWifiPrivileged()
+            readWifiWithAccess()
         }
     }
 
@@ -835,6 +845,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         refreshSystemCapabilities()
         refreshShizukuStatus()
         refreshRootStatus()
+        refreshAdb()
         _uiState.update { it.copy(showPreflight = true) }
     }
 
@@ -893,43 +904,37 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         openPreflight()
     }
 
-    fun readSettingsViaShizuku() {
+    fun readSettingsWithAccess() = withSystemAccess {
+        loadCatalog(ExportCategory.SYSTEM_SETTINGS, force = true)
         val res = createLocalizedContext(appContext, _uiState.value.langPref)
-        when (ShizukuBridge.status(appContext)) {
-            ShizukuBridge.Status.READY -> {
-                loadCatalog(ExportCategory.SYSTEM_SETTINGS, force = true)
-                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_settings_read)) }
-            }
-            ShizukuBridge.Status.NO_PERMISSION -> ShizukuBridge.requestPermission { granted ->
-                refreshShizukuStatus()
-                if (granted) readSettingsViaShizuku()
-                else _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_denied)) }
-            }
-            else -> refreshShizukuStatus()
-        }
+        _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_settings_read)) }
     }
 
-    fun readWifiViaShizuku() {
+    fun readWifiWithAccess() = withSystemAccess {
+        if (PrivilegedAccess.via(appContext) == PrivilegedAccess.Via.ROOT) tryRootWifiRead() else readSavedWifi()
+    }
+
+    private fun withSystemAccess(action: () -> Unit) {
         val res = createLocalizedContext(appContext, _uiState.value.langPref)
-        when (ShizukuBridge.status(appContext)) {
-            ShizukuBridge.Status.READY -> Unit
-            ShizukuBridge.Status.NO_PERMISSION -> {
-                ShizukuBridge.requestPermission { granted ->
-                    refreshShizukuStatus()
-                    if (granted) readWifiViaShizuku()
-                    else _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_denied)) }
-                }
-                return
+        when {
+            PrivilegedAccess.isAvailable(appContext) -> action()
+            ShizukuBridge.status(appContext) == ShizukuBridge.Status.NO_PERMISSION -> ShizukuBridge.requestPermission { granted ->
+                refreshShizukuStatus()
+                if (granted) action()
+                else _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_denied)) }
             }
             else -> {
                 refreshShizukuStatus()
-                _uiState.update { it.copy(statusBannerMessage = res.getString(R.string.shizuku_not_running)) }
-                return
+                openAdbGuide()
             }
         }
+    }
+
+    private fun readSavedWifi() {
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
         viewModelScope.launch {
             _uiState.update { it.copy(shizukuBusy = true) }
-            val result = withContext(Dispatchers.IO) { runCatching { ShizukuBridge.readSavedWifiNetworks() } }
+            val result = withContext(Dispatchers.IO) { runCatching { PrivilegedAccess.readSavedWifi(appContext) } }
             _uiState.update { it.copy(shizukuBusy = false) }
             result.onSuccess { networks ->
                 networks.forEach { addManualWifi(it) }
@@ -946,6 +951,35 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            }
+        }
+    }
+
+    fun openAdbGuide() {
+        refreshAdb()
+        _uiState.update { it.copy(showAdbGuide = true) }
+    }
+
+    fun closeAdbGuide() {
+        _uiState.update { it.copy(showAdbGuide = false) }
+    }
+
+    fun startAdbPairing() = AdbPairingService.start(appContext)
+
+    fun refreshAdb() {
+        viewModelScope.launch { AdbBridge.refresh(appContext) }
+    }
+
+    fun connectAdb() {
+        viewModelScope.launch { AdbBridge.connect(appContext) }
+    }
+
+    fun releaseAdb() {
+        val res = createLocalizedContext(appContext, _uiState.value.langPref)
+        viewModelScope.launch {
+            val off = AdbBridge.release(appContext)
+            _uiState.update {
+                it.copy(statusBannerMessage = res.getString(if (off) R.string.adb_released else R.string.adb_released_still_on))
             }
         }
     }
@@ -1683,6 +1717,7 @@ class EtgViewModel(application: Application) : AndroidViewModel(application) {
         refreshSystemCapabilities()
         refreshShizukuStatus()
         refreshRootStatus()
+        refreshAdb()
         _uiState.update { it.copy(showRestorePreflight = true, restoreFinishMode = finishMode) }
     }
 

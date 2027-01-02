@@ -16,7 +16,7 @@
 6. **Zdjęcia, wideo i audio / Photos, Videos & Audio** — pełne zachowanie albumów/ścieżek `MediaStore`, opcjonalne pominięcie wideo oraz wykrywanie duplikatów.
 7. **Dokumenty i pobrane / Documents & Downloads** — pliki PDF/biurowe oraz własne katalogi użytkownika (SAF / All Files).
 8. **Sejf, klucze i 2FA / Vault, Keys & 2FA** — automatyczne wykrywanie baz KeePass (`.kdbx`), eksportów Aegis/2FAS/FreeOTP, konfiguracji WireGuard/OpenVPN, kluczy SSH i zakładek HTML.
-9. **Połączone sieci Wi-Fi / Wi-Fi Networks** — wbudowany skaner kodów QR „Udostępnij Wi-Fi”, dodawanie ręczne, parser `WifiConfigStore.xml`, opcjonalny odczyt root (`su`) oraz zapis na GrapheneOS 1 kliknięciem przez `ACTION_WIFI_ADD_NETWORKS`.
+9. **Połączone sieci Wi-Fi / Wi-Fi Networks** — wbudowany skaner kodów QR „Udostępnij Wi-Fi”, dodawanie ręczne, parser `WifiConfigStore.xml`, odczyt wszystkich sieci z hasłami przez debugowanie bezprzewodowe (bez dodatkowych aplikacji), Shizuku albo root (`su`) oraz zapis na GrapheneOS 1 kliknięciem przez `ACTION_WIFI_ADD_NETWORKS`.
 10. **Aplikacje i pakiety APK / Apps & APKs** — manifest zainstalowanych aplikacji, rekomendacje zamienników FOSS (F-Droid, Accrescent, Obtainium, Aurora Store), audyt aplikacji bankowych / Google Play Integrity oraz opcjonalny eksport i instalacja plików `base.apk` + Split-APK.
 11. **Ustawienia systemowe i audyt gotowości GrapheneOS / System Settings & Audit** — ustawienia ekranu, prywatny DNS, słownik użytkownika, sparowane Bluetooth, tapeta oraz lista kontrolna migracji krok po kroku.
 
@@ -38,6 +38,17 @@ ETG może co jakiś czas przypominać o kopii i zapisywać ją w telefonie lub n
 ETG can remind you about backups and save them to the phone or a USB drive. ntfy messages about backups are optional and off by default; they are the only feature that connects to the internet.
 
 ---
+
+## Dostęp systemowy bez dodatkowych aplikacji / System access without extra apps
+
+ETG potrafi samo połączyć się z **debugowaniem bezprzewodowym** tego samego telefonu (Android 11+, włączone Wi-Fi). Dzięki temu odczyta hasła Wi-Fi, przywróci ukryte ustawienia i zainstaluje aplikacje bez Shizuku i bez roota. Shizuku i root nadal działają.
+
+1. Włącz opcje programisty i debugowanie bezprzewodowe.
+2. W ETG stuknij **Połącz telefon → Zacznij parowanie**.
+3. W Ustawieniach stuknij **Sparuj urządzenie za pomocą kodu parowania** i wpisz kod w powiadomieniu ETG.
+4. Po skończonej pracy stuknij **Rozłącz i wyłącz debugowanie**.
+
+ETG łączy się wyłącznie z adresem `127.0.0.1`, czyli z tym samym telefonem, i przed użyciem sprawdza, czy po drugiej stronie jest system. Klucz jest zaszyfrowany w Android Keystore i usuwany przy rozłączeniu. / ETG connects only to `127.0.0.1` (this phone) and checks that the system is on the other side before using it. The key is encrypted with Android Keystore and deleted when you disconnect.
 
 ## Build Instructions (Windows / Linux / macOS)
 

@@ -453,8 +453,8 @@ fun ExportScreen(
                     onOpenDefaultApps = { openDefaultAppsSettings() },
                     onScanOtpQr = { showOtpScanner = true },
                     onRemoveOtp = { viewModel.removeAuthenticatorAccount(it) },
-                    onReadWifiShizuku = { viewModel.readWifiViaShizuku() },
-                    onShizukuSettings = { viewModel.readSettingsViaShizuku() },
+                    onReadWifi = { viewModel.readWifiWithAccess() },
+                    onReadSettings = { viewModel.readSettingsWithAccess() },
                     onOpenSelection = {
                         viewModel.loadCatalog(category)
                         selectionCategory = category
@@ -776,8 +776,8 @@ private fun CategoryCardRow(
     onOpenDefaultApps: () -> Unit,
     onScanOtpQr: () -> Unit,
     onRemoveOtp: (OtpAccount) -> Unit,
-    onReadWifiShizuku: () -> Unit,
-    onShizukuSettings: () -> Unit,
+    onReadWifi: () -> Unit,
+    onReadSettings: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenSelection: () -> Unit,
     onPickFiles: () -> Unit,
@@ -1041,10 +1041,10 @@ private fun CategoryCardRow(
 
                         ExportCategory.SYSTEM_SETTINGS -> {
                             if (state.shizukuStatus != ShizukuBridge.Status.UNSUPPORTED_ANDROID) {
-                                ShizukuWifiBlock(
-                                    status = state.shizukuStatus,
+                                SystemAccessBlock(
+                                    state = state,
                                     busy = ExportCategory.SYSTEM_SETTINGS in state.catalogLoading,
-                                    onRead = onShizukuSettings,
+                                    onRead = onReadSettings,
                                     onOpenShizuku = onOpenShizuku,
                                     titleRes = R.string.shizuku_settings_title,
                                     descRes = R.string.shizuku_settings_desc,
@@ -1158,10 +1158,10 @@ private fun CategoryCardRow(
 
                         ExportCategory.WIFI_NETWORKS -> {
                             if (state.shizukuStatus != ShizukuBridge.Status.UNSUPPORTED_ANDROID) {
-                                ShizukuWifiBlock(
-                                    status = state.shizukuStatus,
+                                SystemAccessBlock(
+                                    state = state,
                                     busy = state.shizukuBusy,
-                                    onRead = onReadWifiShizuku,
+                                    onRead = onReadWifi,
                                     onOpenShizuku = onOpenShizuku
                                 )
                                 EtgDivider()
@@ -1249,8 +1249,8 @@ private fun CategoryCardRow(
 }
 
 @Composable
-private fun ShizukuWifiBlock(
-    status: ShizukuBridge.Status,
+private fun SystemAccessBlock(
+    state: EtgUiState,
     busy: Boolean,
     onRead: () -> Unit,
     onOpenShizuku: () -> Unit,
@@ -1265,31 +1265,30 @@ private fun ShizukuWifiBlock(
         title = stringResource(titleRes),
         desc = stringResource(descRes)
     )
-    val (pillText, pillColor) = when (status) {
-        ShizukuBridge.Status.READY -> stringResource(R.string.shizuku_status_ready) to g.verifiedEmerald
-        ShizukuBridge.Status.NO_PERMISSION -> stringResource(R.string.shizuku_status_permission) to g.accentCyan
-        ShizukuBridge.Status.NOT_RUNNING -> stringResource(R.string.shizuku_status_stopped) to g.warningAmber
-        else -> stringResource(R.string.shizuku_status_missing) to g.textTertiary
-    }
-    StatusPill(text = pillText, color = pillColor, showDot = true)
-    when (status) {
-        ShizukuBridge.Status.READY, ShizukuBridge.Status.NO_PERMISSION -> EtgButton(
-            text = stringResource(if (busy) R.string.shizuku_reading else actionRes),
-            onClick = onRead,
-            enabled = !busy,
-            iconRes = actionIcon,
-            style = EtgButtonStyle.TONAL,
-            size = EtgButtonSize.SMALL
-        )
-        ShizukuBridge.Status.NOT_RUNNING -> EtgButton(
-            text = stringResource(R.string.shizuku_open),
-            onClick = onOpenShizuku,
-            tone = EtgTone.WARNING,
-            style = EtgButtonStyle.TONAL,
-            size = EtgButtonSize.SMALL
-        )
-        else -> EtgButton(
-            text = stringResource(R.string.shizuku_install),
+    val askShizuku = !state.hasSystemAccess && state.shizukuStatus == ShizukuBridge.Status.NO_PERMISSION
+    StatusPill(
+        text = stringResource(
+            when {
+                state.hasSystemAccess -> R.string.adb_status_ready
+                askShizuku -> R.string.shizuku_status_permission
+                else -> R.string.adb_status_off
+            }
+        ),
+        color = if (state.hasSystemAccess) g.verifiedEmerald else if (askShizuku) g.accentCyan else g.textTertiary,
+        showDot = true
+    )
+    val canRead = state.hasSystemAccess || askShizuku
+    EtgButton(
+        text = stringResource(if (busy) R.string.shizuku_reading else if (canRead) actionRes else R.string.adb_connect),
+        onClick = onRead,
+        enabled = !busy,
+        iconRes = if (canRead) actionIcon else R.drawable.ic_wireless,
+        style = EtgButtonStyle.TONAL,
+        size = EtgButtonSize.SMALL
+    )
+    if (!canRead && state.shizukuStatus == ShizukuBridge.Status.NOT_RUNNING) {
+        EtgButton(
+            text = stringResource(R.string.pf_priv_shizuku_start),
             onClick = onOpenShizuku,
             tone = EtgTone.NEUTRAL,
             style = EtgButtonStyle.OUTLINE,

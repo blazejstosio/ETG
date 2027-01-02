@@ -8,9 +8,9 @@
 <li>Photos, videos, music, ringtones, documents and downloads</li>
 <li>Chat backups (Signal, Molly, WhatsApp, Telegram, Element, Session, SimpleX, SinusChat)</li>
 <li>KeePass databases, 2FA exports (Aegis, 2FAS…), Google Authenticator QR codes, VPN and SSH keys</li>
-<li>Saved Wi-Fi networks (QR codes, WifiConfigStore.xml or Shizuku)</li>
+<li>Saved Wi-Fi networks (QR codes, WifiConfigStore.xml or all at once through wireless debugging)</li>
 <li>Installed apps as APK files, with free-software alternatives suggested</li>
-<li>System settings: wallpaper, sounds, dark theme, animations, Private DNS, navigation mode, keyboard and more (some need Shizuku)</li>
+<li>System settings: wallpaper, sounds, dark theme, animations, Private DNS, navigation mode, keyboard and more (some need wireless debugging, Shizuku or root)</li>
 </ul>
 
 <p><b>How it moves it</b></p>
@@ -26,7 +26,7 @@
 <li>AES-256-GCM encryption with a key derived using PBKDF2-HMAC-SHA256 (210,000 iterations)</li>
 <li>Phone-to-phone transfer uses ECDH P-256 with a new key every session, and the sending phone must approve the receiver</li>
 <li>Every file carries a SHA-256 checksum that is checked on restore</li>
-<li>The network is used only for the local transfer between your own devices and, if you turn it on, for ntfy messages about backups – no trackers, no analytics</li>
+<li>The network is used only for the local transfer between your own devices, for the phone’s own wireless debugging if you connect it and, if you turn it on, for ntfy messages about backups – no trackers, no analytics</li>
 </ul>
 
 <p>You can choose exactly what to move, down to single apps, contacts or settings. If something cannot be moved, ETG skips it, keeps going and at the end shows what failed and why, with an option to try again.</p>
