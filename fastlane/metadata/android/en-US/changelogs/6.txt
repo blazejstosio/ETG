@@ -1,0 +1,6 @@
+- Shizuku is no longer needed: ETG uses the phone's own wireless debugging (Android 11+) to read Wi-Fi passwords, restore settings and install apps
+- Step-by-step guide; you type the pairing code in a notification
+- One tap disconnects, turns debugging off and deletes the key
+- Skipped settings are no longer reported as errors
+- Each saved Wi-Fi network is counted once
+- Tested on a Pixel 8 with Android 17, not yet on GrapheneOS

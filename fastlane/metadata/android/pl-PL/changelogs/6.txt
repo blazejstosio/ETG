@@ -1,0 +1,6 @@
+- Shizuku nie jest już potrzebne: ETG używa debugowania bezprzewodowego telefonu (Android 11+), żeby odczytać hasła Wi-Fi, przywrócić ustawienia i instalować aplikacje
+- Przewodnik krok po kroku, kod parowania wpisujesz w powiadomieniu
+- Jedno stuknięcie rozłącza, wyłącza debugowanie i usuwa klucz
+- Pominięte ustawienia nie są już błędami
+- Każda sieć Wi-Fi liczy się raz
+- Sprawdzone na Pixelu 8 z Androidem 17, jeszcze nie na GrapheneOS
